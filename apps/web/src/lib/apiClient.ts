@@ -35,6 +35,12 @@ export interface CreateAnalysisJobInput {
    * for a server that does not report modes, so the request is exactly what it was before.
    */
   withAi?: boolean;
+  /**
+   * Open the analysis of THIS commit when one is stored (demo buttons and shared links send it).
+   * The server then answers from its cache without queueing. A commit with no stored result is
+   * analysed at the repository's current commit, as a request without one would be.
+   */
+  commitSha?: string;
 }
 
 export interface CreateAnalysisJobResponse {
@@ -110,8 +116,27 @@ export function getJob(jobId: string): Promise<ApiJobProgress> {
   return requestJson<ApiJobProgress>(`/api/job/${encodeURIComponent(jobId)}`);
 }
 
+/**
+ * `?view=web`: the result without the three fields this site never reads (the Q&A index's chunk
+ * records, the full symbol list and the call edges) — 75% of the bytes on the largest demo. A server
+ * that predates the view ignores the parameter and sends the full result, which renders the same.
+ */
 export function getResult(jobId: string): Promise<AnalysisResult | PendingResultResponse> {
-  return requestJson<AnalysisResult | PendingResultResponse>(`/api/result/${encodeURIComponent(jobId)}`);
+  return requestJson<AnalysisResult | PendingResultResponse>(`/api/result/${encodeURIComponent(jobId)}?view=web`);
+}
+
+/**
+ * The map of a run whose AI stages are still going, or null when there is none (yet). The worker
+ * saves it the moment the deterministic stages finish; a 404 just means "not yet" or "not on this
+ * server", and the full result still arrives at the end either way.
+ */
+export async function getPreview(jobId: string): Promise<AnalysisResult | null> {
+  try {
+    return await requestJson<AnalysisResult>(`/api/job/${encodeURIComponent(jobId)}/preview`);
+  } catch (error) {
+    if (error instanceof ApiClientError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 export interface AskCitation {
@@ -167,13 +192,20 @@ export function streamJobEvents(jobId: string, handlers: JobEventHandlers): Even
   return source;
 }
 
+/**
+ * What a visitor reads when the server cannot be reached. It used to name a source folder and a
+ * "mock local mode" that no longer exists, which is advice for a developer shown to everyone else.
+ */
+export const UNREACHABLE_COPY =
+  "Could not reach the CodeFlow server. It may still be waking up or offline — try again in a minute.";
+
 export function normalizeApiError(error: unknown): string {
   if (error instanceof ApiClientError) {
     return error.message;
   }
 
   if (error instanceof TypeError) {
-    return `Could not reach CodeFlow API at ${API_BASE_URL}. Start apps/api or use mock local mode.`;
+    return UNREACHABLE_COPY;
   }
 
   if (error instanceof Error) {
@@ -188,10 +220,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`${API_BASE_URL}${path}`, init);
   } catch (error) {
-    throw new ApiClientError(
-      `Could not reach CodeFlow API at ${API_BASE_URL}. Start apps/api or use mock local mode.`,
-      { cause: error },
-    );
+    throw new ApiClientError(UNREACHABLE_COPY, { cause: error });
   }
 
   const data = (await response.json().catch(() => null)) as T | ApiErrorPayload | null;

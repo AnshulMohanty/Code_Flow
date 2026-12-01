@@ -1,4 +1,6 @@
 import type { AnalysisResult } from "@codeflow/shared-types";
+import { demoCaption, type AnalyzeHandler } from "../lib/runLink";
+import { DEMO_REPOS, demoFullName } from "../lib/demoRepos";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AskBlock, PipelineCard } from "../components/PipelineCard";
 import { CommandPalette, usePaletteHotkey, type PaletteItem } from "../components/CommandPalette";
@@ -53,7 +55,7 @@ export interface MarketingSiteProps {
   demo: DemoSnapshot | null;
   analysis: AnalysisState;
   ask: AskState;
-  onAnalyze(input: { owner: string; repo: string }): void;
+  onAnalyze: AnalyzeHandler;
   onAsk(question: string): void;
   onOpenWorkbench(): void;
   /** The Map only / Map + AI switch, or null when the server does not offer modes. */
@@ -142,7 +144,10 @@ export function MarketingSite({
 
   const busy = analysis.phase === "starting" || analysis.phase === "running";
   const questions = useMemo(() => suggestedQuestions(result), [result]);
-  const lastIndex = model?.totalMs ?? null;
+  // Only a LIVE run's time. The bundled snapshot's ~117 ms was an offline laptop run with the
+  // repository already on disk; shown next to the live field it promised a hosted run (16–115 s,
+  // measured 2026-11-26 / 12-01) something it cannot do.
+  const lastIndex = live ? (model?.totalMs ?? null) : null;
   // For the snapshot, the PROVENANCE names the repository and commit — the same identity its banner
   // states — so the map label and the banner can never disagree about which analysis this is.
   const repoLabel =
@@ -232,11 +237,15 @@ export function MarketingSite({
                     {repoLabel ? ` · ${model!.repoFullName}` : ""}
                   </span>
                 ) : (
-                  <span>index time is reported after a run, not promised before one</span>
+                  <span>{showingSnapshot ? "the map shown is pre-computed — a live run reports its own time" : "index time is reported after a run, not promised before one"}</span>
                 )}
                 {meta.facts?.build ? <span className="subline-faint">⌗{meta.facts.build.slice(0, 7)}</span> : null}
               </p>
-              <DemoStrip onAnalyze={onAnalyze} activeFullName={showingSnapshot ? demo.provenance.repoFullName : null} />
+              <DemoStrip
+                onAnalyze={onAnalyze}
+                activeFullName={showingSnapshot ? demo.provenance.repoFullName : null}
+                caption={demoCaption(meta.facts?.indexed, DEMO_REPOS.map(demoFullName))}
+              />
             </div>
           </div>
         </div>

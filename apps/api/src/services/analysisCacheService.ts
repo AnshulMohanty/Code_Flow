@@ -1,4 +1,5 @@
 import type { AnalysisMode, AnalysisResult, RepositoryRef } from "@codeflow/shared-types";
+import { toWebView, WEB_VIEW_PROJECTION, WEB_VIEW_SKIPPED_OVERFLOW, type ResultView } from "../utils/resultView.js";
 import { env } from "../config/env.js";
 import { isMongoConnected } from "../db/connectMongo.js";
 import { AnalysisModel } from "../db/models/AnalysisModel.js";
@@ -195,13 +196,31 @@ function sanitizeId(value: string) {
   return value.replace(/[^A-Za-z0-9_.-]+/g, "-");
 }
 
-export async function getAnalysisById(id: string): Promise<CachedAnalysisRecord | null> {
+export async function getAnalysisById(
+  id: string,
+  options: { view?: ResultView } = {},
+): Promise<CachedAnalysisRecord | null> {
+  const web = options.view === "web";
   if (!isMongoConnected()) {
-    return analysesById.get(id) ?? null;
+    const record = analysesById.get(id) ?? null;
+    return record && web ? { ...record, result: toWebView(record.result) } : record;
   }
 
-  const doc = await AnalysisModel.findById(id).lean();
-  return doc ? await withOverflow(fromMongoDocument(doc)) : null;
+  // The web view is projected IN THE QUERY, so the dropped fields never leave the database (they
+  // were most of the bytes and most of the time-to-first-byte on the hosted demo).
+  const query = AnalysisModel.findById(id);
+  const doc = await (web ? query.select(WEB_VIEW_PROJECTION) : query).lean();
+  if (!doc) return null;
+  const record = fromMongoDocument(doc);
+  if (!web) return await withOverflow(record);
+  const full = await withOverflow(withoutOverflowFields(record, WEB_VIEW_SKIPPED_OVERFLOW));
+  return { ...full, result: toWebView(full.result) };
+}
+
+/** Drops fields from the overflow manifest so a read does not fetch what its view throws away. */
+function withoutOverflowFields(record: CachedAnalysisRecord, skip: readonly OverflowField[]): CachedAnalysisRecord {
+  if (!record.overflow) return record;
+  return { ...record, overflow: { ...record.overflow, fields: record.overflow.fields.filter((field) => !skip.includes(field)) } };
 }
 
 /**
@@ -221,6 +240,9 @@ export interface IndexedAnalysis {
   /** Files in the analysed graph — enough for the row to be informative without a second fetch. */
   fileCount: number;
   completedAt: string;
+  /** How much of the pipeline the stored result delivered ("full" = map + guide + Q&A). Lets the
+   *  website open a demo at a commit that already has the AI parts when the visitor asked for AI. */
+  runMode?: string;
 }
 
 export async function listIndexedAnalyses(limit: number): Promise<IndexedAnalysis[]> {
@@ -236,7 +258,7 @@ export async function listIndexedAnalyses(limit: number): Promise<IndexedAnalysi
 
   // Projected, not hydrated: the recents row needs five fields, and pulling whole analysis documents
   // (plus their overflow) to render a list would be a heavy read for a convenience feature.
-  const docs = await AnalysisModel.find({}, { repoFullName: 1, commitSha: 1, summary: 1, completedAt: 1 })
+  const docs = await AnalysisModel.find({}, { repoFullName: 1, commitSha: 1, summary: 1, completedAt: 1, "result.runMode": 1 })
     .sort({ completedAt: -1 })
     .limit(bounded)
     .lean();
@@ -247,6 +269,7 @@ export async function listIndexedAnalyses(limit: number): Promise<IndexedAnalysi
       commitSha?: string;
       summary?: { files?: number };
       completedAt?: string | Date;
+      result?: { runMode?: string };
     };
     return {
       analysisId: String(record._id),
@@ -254,6 +277,7 @@ export async function listIndexedAnalyses(limit: number): Promise<IndexedAnalysi
       commitSha: record.commitSha ?? "",
       fileCount: record.summary?.files ?? 0,
       completedAt: toIso(record.completedAt),
+      ...(record.result?.runMode ? { runMode: record.result.runMode } : {}),
     };
   });
 }
@@ -265,6 +289,7 @@ function toIndexed(record: CachedAnalysisRecord): IndexedAnalysis {
     commitSha: record.commitSha,
     fileCount: record.result.summary?.files ?? 0,
     completedAt: record.completedAt,
+    ...(record.result.runMode ? { runMode: record.result.runMode } : {}),
   };
 }
 

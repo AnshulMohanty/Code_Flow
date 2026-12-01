@@ -16,6 +16,7 @@ import {
   resolveEmbeddingProvider,
   type ProviderEnv,
 } from "../index.js";
+import { ProviderHttpError, retryAfterMsFromHeaders } from "../util/providerError.js";
 
 // --- fetch mocking ----------------------------------------------------------
 
@@ -523,5 +524,48 @@ describe("the OpenAI embedding adapter conforms to EmbeddingClient", () => {
     await expect(
       createOpenAiEmbeddingClient({ apiKey: "o" }).embed({ texts: ["x", "y"], inputType: "document" }),
     ).rejects.toThrow(/returned 1 embeddings for 2 inputs/);
+  });
+
+  it("carries the provider's wait hint on a 429, so the RAG backoff can honour it", async () => {
+    const respond = (headers: Record<string, string>) =>
+      vi.stubGlobal("fetch", async () => ({
+        ok: false,
+        status: 429,
+        headers: new Headers(headers),
+        async text() {
+          return JSON.stringify({ error: { message: "Rate limit reached", type: "requests" } });
+        },
+      }) as unknown as Response);
+    const caught = async () =>
+      createOpenAiEmbeddingClient({ apiKey: "o" })
+        .embed({ texts: ["x"], inputType: "document" })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+
+    respond({ "retry-after-ms": "1234", "retry-after": "9" });
+    const fromMs = await caught();
+    expect(fromMs).toBeInstanceOf(ProviderHttpError);
+    expect((fromMs as ProviderHttpError).retryable).toBe(true);
+    expect((fromMs as ProviderHttpError).retryAfterMs).toBe(1234); // the precise header wins
+
+    respond({ "retry-after": "2" });
+    expect(((await caught()) as ProviderHttpError).retryAfterMs).toBe(2000);
+
+    respond({});
+    expect(((await caught()) as ProviderHttpError).retryAfterMs).toBeUndefined(); // no hint ≠ zero wait
+  });
+});
+
+describe("retryAfterMsFromHeaders", () => {
+  it("reads milliseconds, seconds or an HTTP date, and reports no hint as undefined", () => {
+    const now = Date.parse("2026-12-01T12:00:00Z");
+    expect(retryAfterMsFromHeaders(new Headers({ "retry-after-ms": "250" }), now)).toBe(250);
+    expect(retryAfterMsFromHeaders(new Headers({ "retry-after": "1.5" }), now)).toBe(1500);
+    expect(retryAfterMsFromHeaders(new Headers({ "retry-after": "Tue, 01 Dec 2026 12:00:05 GMT" }), now)).toBe(5000);
+    expect(retryAfterMsFromHeaders(new Headers({ "retry-after": "not a date" }), now)).toBeUndefined();
+    expect(retryAfterMsFromHeaders(new Headers(), now)).toBeUndefined();
+    expect(retryAfterMsFromHeaders(undefined, now)).toBeUndefined(); // a mocked response without headers
   });
 });

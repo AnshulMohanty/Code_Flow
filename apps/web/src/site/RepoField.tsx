@@ -94,7 +94,7 @@ export function RepoField({ onAnalyze, busy, autoFocus, error, notReady, mode, e
           disabled={busy || Boolean(notReady)}
           title={notReady ?? undefined}
         >
-          {busy ? "Analyzing…" : notReady ? "Warming up…" : "Analyze"}
+          {busy ? "Analyzing…" : notReady ? "Waking up…" : "Analyze"}
         </button>
       </div>
       {mode ? (

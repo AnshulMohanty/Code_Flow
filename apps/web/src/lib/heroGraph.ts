@@ -1,4 +1,5 @@
 import type { GraphModel } from "./graphModel";
+import { stripExtension } from "./citation";
 
 /**
  * THE HERO MAP — a real dependency graph, laid out the way the design draws one.
@@ -70,7 +71,7 @@ const MIN_ARC = 52;
  * file is named for its directory, which is how people refer to it.
  */
 export function heroLabel(path: string): string {
-  const segments = path.replace(/\.[^./]+$/, "").split("/").filter((segment) => segment !== "src");
+  const segments = stripExtension(path).split("/").filter((segment) => segment !== "src");
   const last = segments[segments.length - 1];
   if ((last === "index" || last === "__init__" || last === "mod") && segments.length > 1) {
     return segments[segments.length - 2];

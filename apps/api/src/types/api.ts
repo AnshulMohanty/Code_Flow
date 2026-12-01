@@ -1,6 +1,13 @@
 import type { AnalysisMode } from "@codeflow/shared-types";
 
-export type ApiErrorCode = "INVALID_REQUEST" | "NOT_FOUND" | "INTERNAL_ERROR" | "QUEUE_UNAVAILABLE" | "RATE_LIMITED" | "DAILY_LIMIT";
+export type ApiErrorCode =
+  | "INVALID_REQUEST"
+  | "NOT_FOUND"
+  | "INTERNAL_ERROR"
+  | "QUEUE_UNAVAILABLE"
+  | "RATE_LIMITED"
+  | "DAILY_LIMIT"
+  | "PREVIEW_NOT_READY";
 
 export interface ErrorResponse {
   error: {

@@ -46,9 +46,9 @@ export type WakeStatus = "waking" | "ready" | "offline";
 export function analyzeBlockedReason(wake: WakeState): string | null {
   if (wake.status === "ready") return null;
   if (wake.status === "waking") {
-    return "Warming the analysis engine — this takes about 30 seconds on a cold start. A demo repository below works right now.";
+    return "Waking the server — it sleeps when nobody is using it. Pick a demo below and it opens the moment the server answers.";
   }
-  return "The analysis backend did not answer, so a new repository cannot be analysed. The cached demo repositories below still work.";
+  return "The server did not answer, so nothing can be analysed right now — try again in a few minutes.";
 }
 
 export interface WakeState {
@@ -141,6 +141,11 @@ export function useWake(options: UseWakeOptions = {}): WakeState {
     return () => {
       live = false;
       for (const timer of timers) window.clearTimeout(timer);
+      // Cleared with its timers. StrictMode (development) mounts, cleans up and mounts again; the
+      // cleanup has already cancelled the first schedule's timers before any attempt fired, so the
+      // second mount must be allowed to start one — keeping the flag set left `pnpm dev` saying
+      // "Waking up…" forever (found 2026-12-01). Production mounts once.
+      startedRef.current = false;
     };
   }, [baseUrl, enabled, options.fetchImpl]);
 

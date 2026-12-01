@@ -142,6 +142,16 @@ if (dirty) {
   );
 }
 
+/**
+ * WHAT THE SITE DOES NOT READ, LEFT OUT — the same three fields the API's `?view=web` drops
+ * (apps/api/src/utils/resultView.ts). Every visitor downloads this file, and the full symbol list
+ * plus the call edges were 55% of it (1.38 MB → 0.62 MB raw, measured 2026-12-01). The counts stay:
+ * `inventory.symbolCount` still says how many symbols there are.
+ */
+if (result.inventory) result.inventory.symbols = [];
+if (result.graph) delete result.graph.cpgEdges;
+if (result.ai?.rag) result.ai.rag = { ...result.ai.rag, chunks: [], chunkCount: result.ai.rag.chunkCount ?? result.ai.rag.chunks?.length ?? 0 };
+
 const snapshot = {
   provenance: {
     repoFullName,

@@ -171,6 +171,7 @@ overflow collection; `nodes` never move (`apps/api/src/services/analysisOverflow
 | Date | Change |
 |---|---|
 | 2026-11-16 | Import resolver rewritten and scored against tsc (0% → 100% of Zod's `.js`→`.ts` imports). Docker worker fixed (it exited on boot; jobs stayed queued). Load-time-only cycles. Tests parsed. Entry points filled. `verify`, `impact`, `verify_citations`, GitHub Action. (PR #4) |
+| 2026-12-01 | Pre-queue cache answer (`git ls-remote`), `?view=web`, map preview while AI runs, parallel embedding batches with backoff, binary files kept out of the Q&A index (psf/requests), run links, held clicks while waking, StrictMode wake fix, snapshot trim. No deterministic output change (`ANALYZER_VERSION` stays 1.4.0); the RAG chunk-plan cache key moved to v3. |
 | 2026-11-16 | Go (scored vs `go list`), Java (scored vs javac), C/C++ (scored vs clang), tracked files never dropped by `.gitignore`, lazy grammars, two-pass connect, bundle skipping, NUL handling. Symlink containment in both file readers; `TRUST_PROXY_HOPS`. TypeScript 6: `baseUrl` removed, every tsconfig `paths` made config-relative. Upstream `legacy/`, `card/` and their tests removed; the old docs folded into this file. Dead clone-time discovery code (and its no-op `CODEFLOW_MAX_FILES`) removed. `ANALYZER_VERSION` 1.2.0. |
 
 ---
@@ -293,6 +294,7 @@ refuses a dirty tree without `--allow-dirty`), commit `apps/web/src/demo/snapsho
 | API/web | `API_PORT` → `PORT` → 4000, `CORS_ORIGINS`, `TRUST_PROXY_HOPS`, `WEB_PORT`, `API_BASE_URL`, `VITE_API_BASE_URL` (build time) |
 | Worker | `WORKER_CONCURRENCY` (default 2, max 8), `MAX_REPO_FILES` / `MAX_REPO_BYTES` (size to memory: ≈ 150 MiB + 30 KiB per file per job), `WORKER_HEALTH_PORT`, `CODEFLOW_GIT_TIMEOUT_MS`, `CODEFLOW_TMP_DIR`, `CODEFLOW_KEEP_TMP` |
 | Memory/storage guards | `MAX_INDEX_CHUNKS` (Q&A index cap; most connected files first; 4,000 on a 512 MB host), `EMBEDDING_CACHE=false` (no second copy of every vector in Mongo) |
+| Speed | `EMBEDDING_CONCURRENCY` (Q&A index: embedding batches in flight, default 3; 1 = one at a time as before 2026-12-01; the first failed batch stops new ones; retries back off 1 s, 2 s, 4 s ±25%, at most 20 s, never shorter than the provider's Retry-After; each batch in flight holds a few MB), `RESOLVE_REMOTE_HEAD=false` (turns off the API's pre-queue `git ls-remote`, so every request queues) |
 | Spending guards | `DAILY_LLM_BUDGET` / `DAILY_EMBEDDING_BUDGET` (tokens per UTC day, all visitors; default 5,000,000 each), `DAILY_AI_ANALYSES_PER_IP` / `DAILY_QUESTIONS_PER_IP` (per visitor per UTC day; unset = no cap; "map only" is never capped) |
 | Cost/observability | `LLM_PRICING`, `LANGFUSE_*`, `HELICONE_*`, `GIT_SHA` |
 | MCP/eval | `CODEFLOW_MCP_SCOPES`, `CODEFLOW_MCP_RESULT`/`_API`/`_JOB`, `EVAL_DATASET`, `EVAL_FAIL_ON_THRESHOLD` |
@@ -415,6 +417,32 @@ byte, so this cannot happen again). `scripts/prewarm-demos.mjs` ignored its URL 
 `--only` was given; fixed.
 What remains needs the owner: deploy the byte-cap fix and re-warm psf/requests, `NPM_TOKEN` + tag (the
 site shows `npx codeflow-local`, which is not on npm yet), a recording.
+
+**Live review and speed pass (2026-12-01, on `feat/languages`; `WORKPENDING.md` has what is left).**
+Measured on the live demo before the change: a demo click went queue → worker → `git clone` → cache
+check, 5–10 s per repository (three cached demos, serial), against 0.6 s for the same lookup with the
+commit known; AnshulMohanty/Code_Flow's stored result was 2.5 MB (360 KB compressed, 1.5 s to first
+byte), 75% of it fields the website never reads; a fresh AI run of Code_Flow took 115 s with the map
+done at ~31 s and the Q&A index alone 77 s, and the site showed nothing until the end; psf/requests'
+Q&A failed again, now on Postgres rejecting a NUL byte (a PNG under `docs/` reached the chunker).
+Changes: the API resolves the commit the worker would clone with one `git ls-remote` before queueing
+and answers a stored result at once (`RESOLVE_REMOTE_HEAD=false` turns it off); demo buttons open at a
+commit `/api/meta` lists (newest with AI when AI is asked for); `?view=web` drops `ai.rag.chunks`,
+`inventory.symbols` and `graph.cpgEdges` in the Mongo query (counts kept); the worker saves the map
+as a preview when the deterministic stages finish (`GET /api/job/:id/preview`, deleted at the end, 6 h
+TTL) and the website shows it under a "map ready, AI still building" strip; embedding batches run 3 at
+a time (`EMBEDDING_CONCURRENCY`) with backoff that honours Retry-After (simulated 1.5 s-per-request
+stand-in, 4,000 chunks: 48.4 s → 16.7 s — the mechanism, not a live number); binary files never reach
+the Q&A index and the text store replaces NUL as a backstop; run links (`#workbench/owner/repo@sha`,
+opened map-only so a link cannot spend) and "copy link"; a click while the server sleeps is held until
+it wakes; the bundled demo snapshot trimmed 1.31 MB → 0.63 MB (109 KB → 46 KB brotli); copy that
+promised what the hosted demo cannot do removed. Measured through the website against the live API
+(dev server + proxy, 2026-12-01): demo click → map on screen 0.8 s (express). Local end to end (this
+laptop; local Mongo, Redis and pgvector; an OpenAI stand-in answering every request in 3 s; psf/requests
+with Map + AI): map on screen 3.7 s after submit, final result 20.1 s; Q&A index built (430 chunks — the
+PNG that broke it live was skipped); at most 3 embedding requests in flight; the preview deleted at the
+end; a repeat request with no commit answered from the cache in 0.03 s; `?view=web` 286 KB → 110 KB.
+Live numbers for the preview and parallel embedding come after the deploy (WORKPENDING).
 
 | Phase | Status | What is left |
 |---|---|---|

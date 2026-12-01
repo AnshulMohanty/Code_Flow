@@ -29,7 +29,7 @@ import { BudgetExceededError } from "../pipeline/errors.js";
 import { embedCacheKey, type CachedEmbedding } from "../rag/embedCache.js";
 import type { StageSpeculationSource } from "../pipeline/speculation.js";
 import { estimateTokens, sumUsage } from "../util/tokens.js";
-import { isRetryableError } from "../util/providerError.js";
+import { isRetryableError, ProviderHttpError } from "../util/providerError.js";
 
 export interface RagDependencies {
   /** Injectable embedding client — tests mock it (no real API calls). */
@@ -63,6 +63,18 @@ export interface RagDependencies {
    * the vector store — enough to fill a free 512 MB Mongo after a few repositories (`EMBEDDING_CACHE=false`).
    */
   embeddingCache?: boolean;
+  /**
+   * Embedding batches in flight at once (`EMBEDDING_CONCURRENCY`, default 3, at least 1). One batch
+   * at a time made the index a chain of ~30 provider round trips for a 4,000-chunk repository: 77 s
+   * of the 115 s live run of CodeFlow itself on 2026-12-01. Bounded rather than unlimited: each
+   * in-flight response is a few MB of JSON on a 512 MB host, and the provider rate-limits per minute.
+   */
+  embedConcurrency?: number;
+  /**
+   * Wait before retry number `attempt` (1 = before the second call). Default: exponential backoff
+   * with jitter, never shorter than the provider's Retry-After hint. Injectable so tests do not sleep.
+   */
+  retryDelayMs?: (attempt: number, error: unknown) => number;
   /** Override the per-chunk token cap (defaults to MAX_CHUNK_TOKENS). For tests. */
   maxChunkTokens?: number;
   /** Override the fixed window size in lines (defaults to WINDOW_CHUNK_LINES). For tests. */
@@ -90,7 +102,9 @@ const MAX_BATCH_TOKENS = 120_000;
 // The embedding-cache key lives in ../rag/embedCache.ts (shared with the query path).
 // v2 (V3-P2): plan entries now carry `enrichment`, so a v1 cached plan would produce
 // un-enriched chunks on the no-disk retry path — silently worse retrieval, not a crash.
-const PLAN_CACHE_VERSION = "v2";
+// v3 (2026-12-01): binary files (a NUL byte) are no longer chunked. A v2 plan persisted before a
+// failed embed still holds them, and the no-disk retry would replay the same Postgres failure.
+const PLAN_CACHE_VERSION = "v3";
 
 /**
  * The deterministic chunk plan entry: the persisted metadata PLUS the text, which is what
@@ -103,6 +117,8 @@ type ChunkPlan = RagChunk & { text: string };
 interface CachedChunkPlan {
   chunks: ChunkPlan[];
   droppedChunks?: { count: number; fileIds: string[] };
+  /** Files the planner skipped as binary (a NUL byte), for the run's log. Absent when none. */
+  binaryFiles?: string[];
 }
 
 
@@ -140,6 +156,8 @@ export function createRagStage(
 ): PipelineStage<"aiRag"> & StageEmbeddingTarget & StageSpeculationSource {
   const now = deps.now ?? Date.now;
   const maxAttempts = deps.maxAttempts ?? 3;
+  const embedConcurrency = Math.max(1, Math.floor(deps.embedConcurrency ?? DEFAULT_EMBED_CONCURRENCY) || 1);
+  const retryDelayMs = deps.retryDelayMs ?? defaultEmbedRetryDelayMs;
   const maxChunkTokens = deps.maxChunkTokens ?? MAX_CHUNK_TOKENS;
   const windowLines = deps.windowLines ?? WINDOW_CHUNK_LINES;
   const client = deps.client;
@@ -194,7 +212,11 @@ export function createRagStage(
               maxChunkTokens,
               windowLines,
             });
-            return { chunks: built.chunks, ...(built.droppedChunks ? { droppedChunks: built.droppedChunks } : {}) };
+            return {
+              chunks: built.chunks,
+              ...(built.droppedChunks ? { droppedChunks: built.droppedChunks } : {}),
+              ...(built.binaryFiles ? { binaryFiles: built.binaryFiles } : {}),
+            };
           },
         },
       ];
@@ -217,6 +239,7 @@ export function createRagStage(
       // --- Resolve the chunk plan: speculation → disk → cache → throw ---------
       let plan: ChunkPlan[];
       let droppedChunks: Rag["droppedChunks"];
+      let binaryFiles: string[] | undefined;
       let fromCache = false;
       let fromSpeculation = false;
 
@@ -232,6 +255,7 @@ export function createRagStage(
       if (staged) {
         plan = staged.chunks.filter((chunk) => nodeIds.has(chunk.fileId));
         droppedChunks = staged.droppedChunks;
+        binaryFiles = staged.binaryFiles;
         fromSpeculation = true;
         // Still WRITTEN to the shared cache here, unchanged from the non-speculative path. The
         // orchestrator's `commit()` also promotes this key, so it is one redundant write per run —
@@ -254,9 +278,14 @@ export function createRagStage(
         });
         plan = built.chunks;
         droppedChunks = built.droppedChunks;
+        binaryFiles = built.binaryFiles;
         // Persist the GROUNDED plan BEFORE embedding so it survives a mid-embed failure
         // and powers a later no-disk AI-only retry. Plain data only (no vectors).
-        const cached: CachedChunkPlan = { chunks: plan, ...(droppedChunks ? { droppedChunks } : {}) };
+        const cached: CachedChunkPlan = {
+          chunks: plan,
+          ...(droppedChunks ? { droppedChunks } : {}),
+          ...(binaryFiles ? { binaryFiles } : {}),
+        };
         await ctx.cache.set(planCacheKey, cached);
       } else {
         const cached = await ctx.cache.get<CachedChunkPlan>(planCacheKey);
@@ -270,7 +299,15 @@ export function createRagStage(
         const grounded = cached.chunks.filter((chunk) => nodeIds.has(chunk.fileId));
         plan = grounded;
         droppedChunks = cached.droppedChunks;
+        binaryFiles = cached.binaryFiles;
         fromCache = true;
+      }
+
+      if (binaryFiles && binaryFiles.length > 0) {
+        ctx.logger.warn("RAG: skipped binary file(s) — a NUL byte — from the Q&A index.", {
+          count: binaryFiles.length,
+          files: binaryFiles.slice(0, 10),
+        });
       }
 
       if (plan.length === 0) {
@@ -294,7 +331,12 @@ export function createRagStage(
       }
 
       // --- Embed (embedding cache → batch the misses, transient retry) --------
-      const { embeddings, usage: embedUsage } = await embedChunks(plan, ctx, client, maxAttempts, deps.embeddingCache !== false);
+      const { embeddings, usage: embedUsage } = await embedChunks(plan, ctx, client, {
+        maxAttempts,
+        useCache: deps.embeddingCache !== false,
+        concurrency: embedConcurrency,
+        retryDelayMs,
+      });
 
       // GUARD (V3-P2): the store must live in the SAME embedding space as the client that
       // just produced these vectors. Checked here rather than at wiring time because the
@@ -414,7 +456,9 @@ interface BuildChunkPlanArgs {
  * window-chunked. Each chunk is split to fit the token cap. Grounding (fileId ∈ graph,
  * line range within file) is enforced here; dropped chunks are recorded.
  */
-async function buildChunkPlan(args: BuildChunkPlanArgs): Promise<{ chunks: ChunkPlan[]; droppedChunks?: Rag["droppedChunks"] }> {
+async function buildChunkPlan(
+  args: BuildChunkPlanArgs,
+): Promise<{ chunks: ChunkPlan[]; droppedChunks?: Rag["droppedChunks"]; binaryFiles?: string[] }> {
   const symbolsByFile = groupSymbolsByFile(args.inventory?.symbols ?? []);
 
   // Stable file order so the overall plan is sorted by (fileId, startLine).
@@ -423,6 +467,7 @@ async function buildChunkPlan(args: BuildChunkPlanArgs): Promise<{ chunks: Chunk
   const kept: ChunkPlan[] = [];
   const droppedFileIds = new Set<string>();
   let droppedCount = 0;
+  const binaryFiles: string[] = [];
 
   for (const file of files) {
     const mode = chunkMode(file.role);
@@ -430,6 +475,14 @@ async function buildChunkPlan(args: BuildChunkPlanArgs): Promise<{ chunks: Chunk
 
     const content = await args.readFile(args.repoPath, file.path);
     if (content === null) continue; // unreadable — skip (not a stage failure)
+    // BINARY — skip (2026-12-01). A NUL byte is git's own binary test, and it is the one that
+    // matters here: Postgres text cannot hold U+0000, so a single image under a docs/ directory
+    // (role "docs" by the directory rule) failed the WHOLE index for psf/requests
+    // (`docs/_static/requests-sidebar.png`). The role is left alone — it is deterministic output.
+    if (content.includes("\u0000")) {
+      binaryFiles.push(file.path);
+      continue;
+    }
 
     const lines = content.split("\n");
     const lineCount = lines.length;
@@ -486,6 +539,7 @@ async function buildChunkPlan(args: BuildChunkPlanArgs): Promise<{ chunks: Chunk
   return {
     chunks: kept,
     ...(droppedCount > 0 ? { droppedChunks: { count: droppedCount, fileIds: [...droppedFileIds].sort() } } : {}),
+    ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
   };
 }
 
@@ -649,13 +703,21 @@ function makeChunk(fileId: string, lines: string[], start: number, end: number, 
 
 // ── Embedding (cache → batch misses → transient retry) ───────────────────────
 
+interface EmbedOptions {
+  maxAttempts: number;
+  useCache: boolean;
+  /** Batches in flight at once (already clamped to ≥ 1). */
+  concurrency: number;
+  retryDelayMs: (attempt: number, error: unknown) => number;
+}
+
 async function embedChunks(
   plan: ChunkPlan[],
   ctx: PipelineContext,
   client: EmbeddingClient,
-  maxAttempts: number,
-  useCache: boolean,
+  options: EmbedOptions,
 ): Promise<{ embeddings: number[][]; usage: TokenUsage | null }> {
+  const { maxAttempts, useCache } = options;
   // V3-P2: what gets EMBEDDED is the enriched text (path + scope + signature + docstring,
   // then the raw bytes) — see `embedTextFor`. What gets STORED stays byte-exact for the line
   // range, because that is what a citation resolves to.
@@ -692,10 +754,14 @@ async function embedChunks(
     throw new BudgetExceededError("Daily LLM budget exhausted; RAG embedding skipped (demo at capacity).");
   }
 
+  // Several batches in flight (2026-12-01), bounded by `concurrency`. Each batch writes only its own
+  // indices, so the result is in plan order however the calls finish. The first failed batch stops
+  // NEW batches from starting — a stage that has already failed must not keep spending — and the
+  // calls already in flight are awaited, so their spend still reaches the budget before the throw.
   const usageParts: TokenUsage[] = [];
-  for (const batch of batchIndices(missing, embedTokens)) {
+  await forEachBatchStopOnError(batchIndices(missing, embedTokens), options.concurrency, async (batch) => {
     const texts = batch.map((i) => embedTexts[i]);
-    const { vectors, usage } = await embedWithRetry(client, texts, maxAttempts, ctx);
+    const { vectors, usage } = await embedWithRetry(client, texts, maxAttempts, ctx, options.retryDelayMs);
     usageParts.push(usage);
     // CHARGED PER BATCH — FIXED V3-FINAL. The budget used to be recorded once, after the whole loop,
     // so a throw on batch 7 discarded the usage of batches 1-6: real embedding spend that the daily
@@ -713,7 +779,7 @@ async function embedChunks(
         await ctx.cache.set(keys[batch[j]], entry);
       });
     }
-  }
+  });
 
   // Summed unconditionally, not only when a budget exists: the budget is one CONSUMER of this
   // number and the trace is another, so computing it inside the budget branch is what made the
@@ -744,6 +810,72 @@ async function forEachLimit(count: number, limit: number, fn: (index: number) =>
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, count) }, worker));
+}
+
+/** Embedding batches in flight at once when `embedConcurrency` is not given. */
+const DEFAULT_EMBED_CONCURRENCY = 3;
+
+/**
+ * Run `fn` over `items` with at most `limit` calls pending, for PAID calls.
+ *
+ * Unlike `forEachLimit`, the first rejection stops new work from STARTING: `forEachLimit`'s other
+ * workers keep pulling items after one fails, which for a provider call means spending money on a
+ * stage that is already going to throw. Calls already in flight are awaited before the throw (so
+ * their usage is recorded), and the FIRST error is the one rethrown — later ones are consequences.
+ */
+export async function forEachBatchStopOnError<T>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  const state: { next: number; failed: boolean; error: unknown } = { next: 0, failed: false, error: undefined };
+  const worker = async () => {
+    while (!state.failed && state.next < items.length) {
+      const index = state.next++;
+      try {
+        await fn(items[index], index);
+      } catch (error) {
+        if (!state.failed) {
+          state.failed = true;
+          state.error = error;
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, worker));
+  if (state.failed) throw state.error;
+}
+
+/** Retry backoff for embedding calls: first wait, ceiling, and the jitter band (±25%). */
+const RETRY_BASE_MS = 1_000;
+const RETRY_CAP_MS = 20_000;
+
+/**
+ * The default wait before retry `attempt` (1 = before the second call): 1 s, 2 s, 4 s … with ±25%
+ * jitter so parallel batches that failed together do not retry together, never shorter than the
+ * provider's Retry-After hint, and never longer than 20 s.
+ *
+ * It used to be zero: three attempts burned in milliseconds against a 429 that asked for a second.
+ */
+export function defaultEmbedRetryDelayMs(attempt: number, error: unknown, random: () => number = Math.random): number {
+  const backoff = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
+  const jittered = backoff * (0.75 + random() * 0.5);
+  const hint = error instanceof ProviderHttpError && error.retryAfterMs !== undefined ? error.retryAfterMs : 0;
+  return Math.round(Math.min(RETRY_CAP_MS, Math.max(jittered, hint)));
+}
+
+/** Resolve after `ms`, or as soon as `signal` aborts — a cancelled run must not sit out a backoff. */
+function waitFor(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
 }
 
 /**
@@ -801,12 +933,18 @@ function batchIndices(indices: number[], tokensPerIndex: number[]): number[][] {
   return batches;
 }
 
-/** Transient retry on embedding-API failure (mirrors Synthesize's call retry). */
+/**
+ * Transient retry on embedding-API failure (mirrors Synthesize's call retry), with a backoff between
+ * attempts (2026-12-01). With several batches in flight a rate limit hits them together, and an
+ * immediate retry is simply the next 429 — so each retry waits `retryDelayMs(attempt, error)`, which
+ * by default honours the provider's Retry-After. A cancelled run stops waiting and stops retrying.
+ */
 async function embedWithRetry(
   client: EmbeddingClient,
   texts: string[],
   maxAttempts: number,
   ctx: PipelineContext,
+  retryDelayMs: (attempt: number, error: unknown) => number,
 ): Promise<EmbeddingResult> {
   let lastError: unknown;
   let attemptsMade = 0;
@@ -817,11 +955,22 @@ async function embedWithRetry(
     } catch (error) {
       lastError = error;
       const retryable = isRetryableError(error);
+      const willRetry = retryable && attempt < maxAttempts;
+      const delayMs = willRetry ? Math.max(0, retryDelayMs(attempt, error)) : 0;
       ctx.logger.warn(
         retryable ? "RAG embedding call failed; retrying if attempts remain." : "RAG embedding call rejected; not retrying.",
-        { attempt, batchSize: texts.length, error: error instanceof Error ? error.message : String(error) },
+        {
+          attempt,
+          batchSize: texts.length,
+          error: error instanceof Error ? error.message : String(error),
+          ...(willRetry ? { retryInMs: delayMs } : {}),
+        },
       );
       if (!retryable) break;
+      if (willRetry) {
+        await waitFor(delayMs, ctx.signal);
+        if (ctx.signal?.aborted) break;
+      }
     }
   }
   throw new Error(

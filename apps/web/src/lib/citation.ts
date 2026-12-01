@@ -56,9 +56,20 @@ export function citationLabel(target: CitationTarget): string {
   return `${target.fileId}:${range}`;
 }
 
+/**
+ * A path without its file extension. A LEADING dot is the name, not an extension: `.editorconfig`
+ * stays `.editorconfig` (a plain `/\.[^./]+$/` strip left empty card titles on the live demo,
+ * 2026-12-01), while `.eslintrc.yml` → `.eslintrc` and `lib/express.js` → `lib/express`.
+ */
+export function stripExtension(path: string): string {
+  const slash = path.lastIndexOf("/");
+  const dot = path.lastIndexOf(".");
+  return dot > slash + 1 ? path.slice(0, dot) : path;
+}
+
 /** The module name a diagram shows: the directory-and-file, without the extension. */
 export function moduleLabel(fileId: string): string {
-  const withoutExtension = fileId.replace(/\.[^./]+$/, "");
+  const withoutExtension = stripExtension(fileId);
   const parts = withoutExtension.split("/");
   if (parts.length <= 2) return withoutExtension;
   // An index file is named for its directory: `packages/shared-types/src/index.ts` is

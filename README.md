@@ -20,9 +20,10 @@ with no key.
      commit. Drop it at docs/demo.gif and uncomment. -->
 <!-- ![CodeFlow analysing a repository](docs/demo.gif) -->
 
-<!-- TODO(deploy): nothing is deployed yet. DESIGN.md §3.5 is the runbook;
-     render.yaml (paid) and render.free.yaml (free tier) are the blueprints.
-     **Live demo:** _not deployed_ -->
+**[Live demo →](https://code-flow-1.onrender.com)** · four demo repositories are already analysed, so they open
+straight away · Map only is free · the free server sleeps when idle, so the first visit wakes it
+
+<!-- Hosting: Render free plan (render.free.yaml mirrors it; DESIGN.md §3.5 is the runbook). -->
 
 </div>
 

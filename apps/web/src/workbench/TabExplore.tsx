@@ -5,7 +5,7 @@ import { AskBlock } from "../components/PipelineCard";
 import { buildAdjacency, hopTieredDependents, type ContainerLane } from "../lib/architecture";
 import { assignLanes } from "../lib/architecture";
 import type { GraphModel } from "../lib/graphModel";
-import { moduleLabel } from "../lib/citation";
+import { moduleLabel, stripExtension } from "../lib/citation";
 import { count } from "../lib/siteModel";
 import { suggestedQuestions } from "../lib/questions";
 import type { AskState } from "../lib/useAnalysis";
@@ -174,6 +174,24 @@ export function TabExplore({
                 : `${count(filtered.links.length)} resolved edges${graph.unresolvedCount > 0 ? ` · ${count(graph.unresolvedCount)} unresolved` : ""}`
             }
           />
+          {/* Ask lives UNDER the graph (2026-12-01): it used to sit below the whole three-column grid,
+              a long scroll down, while this column was empty under the graph. Q&A is the part a
+              first-time visitor most wants to try, so it is on the first screen now. */}
+          <div className="explore-ask">
+            <AskBlock
+              suggestions={questions}
+              question={ask.question}
+              answer={
+                ask.answer
+                  ? { text: ask.answer.answer, answered: ask.answer.answered, citations: ask.answer.citations }
+                  : null
+              }
+              busy={ask.busy}
+              disabledReason={askDisabledReason}
+              onAsk={onAsk}
+              result={result}
+            />
+          </div>
         </div>
 
         {/* ── Modules + stats ───────────────────────────────────────────── */}
@@ -239,21 +257,6 @@ export function TabExplore({
         </div>
       </div>
 
-      <div className="card dark" style={{ marginTop: 18 }}>
-        <AskBlock
-          suggestions={questions}
-          question={ask.question}
-          answer={
-            ask.answer
-              ? { text: ask.answer.answer, answered: ask.answer.answered, citations: ask.answer.citations }
-              : null
-          }
-          busy={ask.busy}
-          disabledReason={askDisabledReason}
-          onAsk={onAsk}
-          result={result}
-        />
-      </div>
     </>
   );
 }
@@ -287,7 +290,7 @@ export function NeighbourFan({
             <path className="neighbour-edge" d={`M${width / 2},78 Q${(width / 2 + x) / 2},46 ${x},20`} />
             <circle cx={x} cy={20} r={2.2} fill="var(--rust)" />
             <text className="neighbour-label" x={x} y={13} textAnchor="middle">
-              {id.split("/").pop()?.replace(/\.[^.]+$/, "")}
+              {stripExtension(id.split("/").pop() ?? id)}
             </text>
           </g>
         );

@@ -424,7 +424,10 @@ function SystemBoard({
                     ↯{count(box.downstream)}
                   </span>
                 </span>
-                <span className="sysmap-box-sub">{box.id}</span>
+                {/* The box clips from the LEFT (direction: rtl keeps the file name visible); the LRM marks
+                    keep the path itself left-to-right, or a leading dot jumps to the end
+                    (`.github/ci.yml` rendered as `github/ci.yml.`). */}
+                <span className="sysmap-box-sub">{`\u200E${box.id}\u200E`}</span>
               </button>
             );
           })}

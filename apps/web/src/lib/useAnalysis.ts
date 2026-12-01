@@ -5,6 +5,7 @@ import {
   askRepo,
   createAnalysisJob,
   getJob,
+  getPreview,
   getResult,
   isDailyLimitError,
   normalizeApiError,
@@ -25,6 +26,15 @@ import {
  * fabricated module names and metrics into every dashboard view — which is a direct violation of the
  * one invariant this product is built on. It is gone, and nothing replaces it: a failed analysis
  * shows the failure.
+ *
+ * THE MAP ARRIVES BEFORE THE AI. When the deterministic stages finish (the SSE `analyze` event), the
+ * worker has saved the map as a preview; it is fetched and shown with `partial: true` while the guide
+ * and the Q&A index are still being built, and the final result replaces it. On the hosted demo
+ * (2026-12-01) that was ~31 s into a 115 s run. A server without previews answers 404 and the run
+ * simply shows at the end, as before.
+ *
+ * A CACHED ANSWER SKIPS THE STREAM. When the server says the result is already stored, there is
+ * nothing to watch: the job and the result are fetched together, straight away.
  *
  * PROGRESS EVENTS ARE MERGED, NOT REPLACED. A late-arriving event for a stage that already reported
  * is ignored rather than overwriting it, so a reconnect that replays the buffer cannot make a
@@ -49,6 +59,13 @@ export interface AnalysisState {
   errorCode: string | null;
   /** What the user typed, so the workbench can show it while resolving. */
   target: string | null;
+  /**
+   * True while `result` is the PREVIEW: the map is complete, the AI stages are still running, and
+   * the final result will replace it. The UI must not say the AI parts are missing while this holds.
+   */
+  partial?: boolean;
+  /** True while a request is held until a sleeping server answers its wake-up call. */
+  waitingForServer?: boolean;
   /** The `withAi` this run was requested with (undefined = not sent). Lets a resolving view say
    *  "map only — not requested" instead of "not configured" before the result arrives. */
   requestedWithAi?: boolean;
@@ -57,7 +74,17 @@ export interface AnalysisState {
 export interface AnalyzeOptions {
   /** See `CreateAnalysisJobInput.withAi`. Undefined ⇒ the field is not sent. */
   withAi?: boolean;
+  /** See `CreateAnalysisJobInput.commitSha`: open this stored analysis when there is one. */
+  commitSha?: string;
 }
+
+/**
+ * How often, and how many times, to ask for the preview after the map's stages finish. The worker
+ * starts saving it when it emits that event, so the first ask can beat the save; on a 0.1-CPU host a
+ * large map takes a moment to write. Asking stops as soon as the run settles.
+ */
+const PREVIEW_RETRY_MS = 1_000;
+const PREVIEW_ATTEMPTS = 15;
 
 export interface AskState {
   question: string | null;
@@ -107,9 +134,13 @@ export function useAnalysis() {
   useEffect(() => teardown, [teardown]);
 
   const finalize = useCallback(
-    async (jobId: string, known?: ApiJobProgress) => {
+    async (jobId: string, known?: ApiJobProgress, completed = false) => {
       if (settledRef.current || activeJobRef.current !== jobId) return;
       try {
+        // A job the server already reported as completed (a cache answer) fetches its result in
+        // parallel with the job record instead of one after the other.
+        const early = completed ? getResult(jobId) : null;
+        early?.catch(() => undefined);
         const progress = known ?? (await getJob(jobId));
         if (activeJobRef.current !== jobId) return;
         settledRef.current = true;
@@ -125,7 +156,7 @@ export function useAnalysis() {
           return;
         }
 
-        const fetched = await getResult(jobId);
+        const fetched = await (early ?? getResult(jobId));
         if (activeJobRef.current !== jobId) return;
         if (isPending(fetched)) {
           // A completed job whose result is still pending is a real inconsistency, not a retry
@@ -133,7 +164,7 @@ export function useAnalysis() {
           setState((current) => ({ ...current, phase: "failed", progress, error: fetched.message }));
           return;
         }
-        setState((current) => ({ ...current, phase: "ready", progress, result: fetched, error: null }));
+        setState((current) => ({ ...current, phase: "ready", progress, result: fetched, error: null, partial: false }));
       } catch (error) {
         settledRef.current = true;
         teardown();
@@ -164,6 +195,44 @@ export function useAnalysis() {
     [finalize, teardown],
   );
 
+  /** Ask for the map preview a few times; the first answer wins, a late one is ignored. */
+  const loadPreview = useCallback(async (jobId: string) => {
+    for (let attempt = 0; attempt < PREVIEW_ATTEMPTS; attempt++) {
+      if (settledRef.current || activeJobRef.current !== jobId) return;
+      let preview: AnalysisResult | null = null;
+      try {
+        preview = await getPreview(jobId);
+      } catch {
+        return; // A preview is an extra; the final result still arrives.
+      }
+      if (settledRef.current || activeJobRef.current !== jobId) return;
+      if (preview) {
+        const map = preview;
+        setState((current) =>
+          current.jobId === jobId && !current.result ? { ...current, result: map, partial: true } : current,
+        );
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, PREVIEW_RETRY_MS));
+    }
+  }, []);
+
+  /**
+   * Hold a request until the server is awake. The page calls `analyze` once `/health` answers; until
+   * then the workbench says what it is waiting for instead of sending a request into a sleeping
+   * container and leaving the visitor watching a spinner with no explanation.
+   */
+  const queue = useCallback(
+    (input: { owner: string; repo: string }) => {
+      teardown();
+      activeJobRef.current = null;
+      settledRef.current = false;
+      setState({ ...IDLE, phase: "starting", target: `${input.owner}/${input.repo}`, events: new Map(), waitingForServer: true });
+      setAsk({ question: null, answer: null, busy: false, error: null });
+    },
+    [teardown],
+  );
+
   const analyze = useCallback(
     async (input: { owner: string; repo: string }, options: AnalyzeOptions = {}) => {
       teardown();
@@ -184,9 +253,15 @@ export function useAnalysis() {
           owner: input.owner,
           repo: input.repo,
           ...(options.withAi !== undefined ? { withAi: options.withAi } : {}),
+          ...(options.commitSha ? { commitSha: options.commitSha } : {}),
         });
         activeJobRef.current = created.jobId;
         setState((current) => ({ ...current, phase: "running", jobId: created.jobId }));
+
+        if (created.cached || created.status === "completed") {
+          await finalize(created.jobId, undefined, true);
+          return;
+        }
 
         const source = streamJobEvents(created.jobId, {
           onStageEvent: (event) => {
@@ -200,6 +275,11 @@ export function useAnalysis() {
               if (!existing || !terminal(existing.status) || terminal(event.status)) next.set(event.stage, event);
               return { ...current, events: next };
             });
+            // The map's last stage is done. With AI requested there is more to wait for, so show
+            // the map now (a map-only run is about to finish anyway).
+            if (event.stage === "analyze" && event.status === "completed" && options.withAi !== false) {
+              void loadPreview(created.jobId);
+            }
           },
           onDone: () => void finalize(created.jobId),
           onError: () => {
@@ -220,7 +300,7 @@ export function useAnalysis() {
         }));
       }
     },
-    [finalize, startPolling, teardown],
+    [finalize, loadPreview, startPolling, teardown],
   );
 
   const reset = useCallback(() => {
@@ -251,5 +331,5 @@ export function useAnalysis() {
     [state.jobId],
   );
 
-  return { state, ask, analyze, askQuestion, reset };
+  return { state, ask, analyze, askQuestion, reset, queue };
 }

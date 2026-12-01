@@ -2766,6 +2766,12 @@ code {
   min-width: 0;
 }
 
+.explore-ask {
+  flex: 1;
+  padding: 18px;
+  border-top: 1px solid var(--rule-dark);
+}
+
 .steps {
   display: flex;
   flex-direction: column;
@@ -3923,4 +3929,48 @@ code {
 .dark .demo-item:hover {
   border-color: var(--rust);
   color: var(--rust);
+}
+
+/* ── Map preview: the AI parts still being built (Workbench AiProgressStrip) ── */
+
+.ai-progress {
+  border-color: rgba(127, 165, 180, 0.35);
+  background: rgba(127, 165, 180, 0.06);
+}
+
+.ai-progress-parts {
+  display: inline-flex;
+  gap: 14px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: rgba(237, 231, 220, 0.62);
+}
+
+.ai-progress-part[data-status="completed"] {
+  color: rgba(237, 231, 220, 0.9);
+}
+
+.ai-progress-part[data-status="failed"] {
+  color: var(--rust);
+}
+
+.ai-progress-pulse {
+  animation: ai-progress-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ai-progress-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-progress-pulse {
+    animation: none;
+  }
 }

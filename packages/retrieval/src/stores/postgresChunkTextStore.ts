@@ -25,6 +25,17 @@ const DEFAULT_TEXT_TABLE = "codeflow_chunk_text";
 /** Rows per INSERT; 2 bound params per row, far under Postgres' 65535-param limit. */
 const PUT_BATCH_ROWS = 500;
 
+/**
+ * Postgres `text` cannot hold U+0000 (`invalid byte sequence for encoding "UTF8": 0x00`), and one
+ * such chunk fails the whole INSERT, which fails the whole Q&A index for the repository. That is
+ * what happened to psf/requests on the live demo (2026-12-01): a PNG under `docs/` reached the
+ * window chunker. The chunker now skips binary files; this is the backstop for any NUL that still
+ * arrives, replaced with U+FFFD so the line structure (what a citation points at) is unchanged.
+ */
+export function postgresSafeText(text: string): string {
+  return text.includes("\u0000") ? text.replaceAll("\u0000", "�") : text;
+}
+
 export function createPostgresChunkTextStore(
   options: PostgresChunkTextStoreOptions,
 ): ChunkTextStore & { ensureSchema(): Promise<void> } {
@@ -58,7 +69,7 @@ export function createPostgresChunkTextStore(
         const tuples: string[] = [];
         for (const record of batch) {
           const base = params.length;
-          params.push(record.id, record.text);
+          params.push(record.id, postgresSafeText(record.text));
           tuples.push(`($1, $${base + 1}, $${base + 2})`);
         }
         await sql.query(

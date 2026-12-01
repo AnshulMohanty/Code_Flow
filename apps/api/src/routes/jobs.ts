@@ -1,8 +1,10 @@
 import { Router } from "express";
 import type { EventLogStore, ProgressMessage, ProgressSubscriber } from "@codeflow/shared-types";
 import { getAnalysisJob, getAnalysisJobProgress } from "../services/analysisJobService.js";
+import { getAnalysisPreview } from "../services/analysisPreviewService.js";
 import { getProgressSubscriber } from "../queues/progressChannel.js";
 import { getEventLogStore } from "../queues/eventLogStore.js";
+import { ApiError } from "../middleware/errorHandler.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 export const jobsRouter = Router();
@@ -96,6 +98,34 @@ jobsRouter.get(
   asyncHandler(async (req, res) => {
     const jobId = String(req.params.id);
     res.json(await getAnalysisJobProgress(jobId));
+  }),
+);
+
+/**
+ * The MAP PREVIEW (2026-12-01): the analysis as it stood when the deterministic stages finished,
+ * while the AI stages (guide, Q&A index) are still running. On the hosted demo the map of
+ * AnshulMohanty/Code_Flow was complete 31 s into a 115 s run; this lets the website draw it then.
+ *
+ * It exists only for a run with AI stages, from shortly after the `analyze` stage's `completed`
+ * event until the job's `done`; after that the final result (`/api/result/:id`) replaces it. It omits
+ * `ai`, `inventory.symbols` and `graph.cpgEdges`, and `pipeline.inProgress` is true.
+ *
+ * 404 `PREVIEW_NOT_READY` for every "nothing to show" case (not written yet, job finished, map-only
+ * run, cache hit, unknown job, Mongo unreachable): the caller's answer to each is the same — wait
+ * for the final result. `no-store`, because the answer changes within seconds.
+ */
+jobsRouter.get(
+  "/api/job/:id/preview",
+  asyncHandler(async (req, res) => {
+    const jobId = String(req.params.id);
+    res.setHeader("Cache-Control", "no-store");
+    const preview = await getAnalysisPreview(jobId);
+    if (!preview) {
+      throw new ApiError(404, "PREVIEW_NOT_READY", "No map preview for this job (not ready yet, or the job has finished).", {
+        jobId,
+      });
+    }
+    res.json(preview);
   }),
 );
 

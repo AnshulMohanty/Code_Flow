@@ -32,8 +32,12 @@ import { asyncHandler } from "../utils/asyncHandler.js";
  * per-stage durations on a result are for THAT repo at THAT size. The UI renders the real per-run
  * total when it has a result and says nothing when it does not.
  */
-/** Recents shown by the workbench entry step. Bounded — this is a convenience list, not a feed. */
-export const META_INDEXED_LIMIT = 8;
+/**
+ * Recents shown by the workbench entry step, and the commits the website's demo buttons open at.
+ * Bounded — this is a convenience list, not a feed. 20 rather than a handful so the demos stay on it
+ * after other repositories are analysed; the UI shows one entry per repository.
+ */
+export const META_INDEXED_LIMIT = 20;
 
 /**
  * `ai` says which modes a visitor can pick (map only is always available; "map + AI" only when a

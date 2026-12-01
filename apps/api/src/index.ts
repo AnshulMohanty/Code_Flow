@@ -1,4 +1,5 @@
 import { createApp } from "./app.js";
+import { createGitRemoteHeadResolver } from "./services/remoteHead.js";
 import { resolveEmbeddedWorker } from "./config/embeddedWorker.js";
 import { apiPortResolution, env } from "./config/env.js";
 import { connectMongo, isMongoConnected } from "./db/connectMongo.js";
@@ -31,6 +32,8 @@ try {
   }
   const app = createApp({
     rateLimit: redis ? { store: createRedisRateLimitStore(redis) } : {},
+    // RESOLVE_REMOTE_HEAD=false turns the pre-queue commit lookup off (every request then queues).
+    ...(process.env.RESOLVE_REMOTE_HEAD === "false" ? {} : { headResolver: createGitRemoteHeadResolver() }),
   });
 
   // Warm BEFORE listening, so the first request never pays the Postgres schema round trip or a

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Cursor } from "./components/Cursor";
 import { Toast } from "./components/Toast";
 import { aiAvailability, effectiveChoice, modeBadge, withAiFor, type AiChoice } from "./lib/aiMode";
@@ -8,6 +8,7 @@ import { useAnalysis } from "./lib/useAnalysis";
 import { useMeta } from "./lib/useMeta";
 import { useDemoSnapshot } from "./lib/useDemoSnapshot";
 import { useWake } from "./lib/useWake";
+import { parseRunHash, pinnedCommit, runHash, type RepoInput, type RunHow, type SharedRun } from "./lib/runLink";
 
 /**
  * TWO SURFACES, ONE RUN.
@@ -18,8 +19,14 @@ import { useWake } from "./lib/useWake";
  * is happening, which is the bug a user notices first.
  *
  * The surface is reflected in the URL hash so a workbench view survives a reload and can be linked.
- * Nothing else is in the URL: a repo in the query string would make a shared link start an analysis
- * on someone else's behalf.
+ * A finished run writes its repository and commit there too (`#workbench/owner/repo@sha`, see
+ * lib/runLink), so the address bar is always a link to exactly what is on screen. Opening such a
+ * link runs in MAP-ONLY mode — free and never capped — so a shared link cannot spend anyone's AI
+ * allowance; a stored commit comes back from the cache with its AI parts anyway.
+ *
+ * A REQUEST MADE WHILE THE SERVER SLEEPS IS HELD, not sent. The free plan sleeps when idle; a demo
+ * click (or a shared link) during the wake-up is queued and goes out the moment `/health` answers,
+ * with the workbench saying what it is waiting for.
  *
  * WAKE-ON-VISIT LIVES HERE, at the top, for the same reason `useAnalysis` does: there is ONE backend
  * and both surfaces need the same answer about whether it is awake. Calling it per-surface would
@@ -48,21 +55,78 @@ export function App() {
   const meta = useMeta(wake.status);
   // Lazily fetched as its own chunk, so it costs the entry bundle nothing — see useDemoSnapshot.
   const demo = useDemoSnapshot();
-  const { state, ask, analyze, askQuestion } = useAnalysis();
+  const { state, ask, analyze, askQuestion, queue } = useAnalysis();
   const [surface, setSurface] = useState<Surface>(() => readSurface());
+  // A run asked for before the server could take it (asleep, or meta not read yet for pinning).
+  const [pending, setPending] = useState<{ input: RepoInput; how: RunHow; shared?: SharedRun } | null>(() => {
+    const shared = typeof window === "undefined" ? null : parseRunHash(window.location.hash);
+    return shared ? { input: shared, how: {}, shared } : null;
+  });
   const availability = useMemo(() => aiAvailability(meta), [meta]);
   const [picked, setPicked] = useState<AiChoice | null>(null);
   const choice = effectiveChoice(picked, availability);
   const badge = modeBadge(choice, availability);
   const mode = availability.offerSwitch ? { choice, availability, onChange: setPicked } : null;
-  const runAnalysis = useCallback(
-    (input: { owner: string; repo: string }) => analyze(input, { withAi: withAiFor(choice, availability) }),
-    [analyze, choice, availability],
+  const send = useCallback(
+    (input: RepoInput, how: RunHow = {}, shared?: SharedRun) => {
+      if (shared) return analyze(input, { withAi: false, ...(shared.commitSha ? { commitSha: shared.commitSha } : {}) });
+      const withAi = withAiFor(choice, availability);
+      const commitSha = how.pin ? pinnedCommit(meta.facts?.indexed, `${input.owner}/${input.repo}`, withAi !== false) : undefined;
+      return analyze(input, { withAi, ...(commitSha ? { commitSha } : {}) });
+    },
+    [analyze, choice, availability, meta.facts],
   );
+
+  // Ready = the server answered /health, and (for a pinned demo) /api/meta has been read, so the pin
+  // is known. An OFFLINE server is not waited for: the request goes out and fails with its own copy.
+  const canSend = wake.status !== "waking" && meta.status !== "loading";
+
+  const runAnalysis = useCallback(
+    (input: RepoInput, how: RunHow = {}) => {
+      if (!canSend) {
+        queue(input);
+        setPending({ input, how });
+        return;
+      }
+      void send(input, how);
+    },
+    [canSend, queue, send],
+  );
+
+  useEffect(() => {
+    if (!pending) return;
+    if (!canSend) {
+      // A shared link opened on a sleeping server shows the same "waiting" state a click does.
+      if (state.phase === "idle") queue(pending.input);
+      return;
+    }
+    setPending(null);
+    void send(pending.input, pending.how, pending.shared);
+  }, [pending, canSend, send, queue, state.phase]);
+
+  // The address bar follows the run on screen, so copying it shares exactly this analysis.
+  const lastHash = useRef<string | null>(null);
+  useEffect(() => {
+    if (surface !== "workbench" || state.phase !== "ready" || !state.result) return;
+    const repository = state.result.repository;
+    const owner = repository.owner;
+    const repo = repository.name;
+    if (!owner || !repo) return;
+    const hash = runHash({ owner, repo, ...(state.result.commitSha ? { commitSha: state.result.commitSha } : {}) });
+    if (hash === lastHash.current || window.location.hash === hash) return;
+    lastHash.current = hash;
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${hash}`);
+  }, [surface, state.phase, state.result]);
 
   // Keep the hash and the surface in step, in both directions, so Back works.
   useEffect(() => {
-    const onHashChange = () => setSurface(readSurface());
+    const onHashChange = () => {
+      setSurface(readSurface());
+      // A run link pasted into this tab (or reached with Back/Forward) opens that run. The page's own
+      // address updates use replaceState, which does not fire this event.
+      const shared = parseRunHash(window.location.hash);
+      if (shared) setPending({ input: shared, how: {}, shared });
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
@@ -71,7 +135,9 @@ export function App() {
     setSurface(next);
     // `replaceState` for the site, `pushState` for the workbench: entering a tool is a navigation a
     // user expects Back to undo; returning to the marketing page is not a separate destination.
-    if (next === "workbench") window.location.hash = "workbench";
+    if (next === "workbench") {
+      if (!window.location.hash.startsWith("#workbench")) window.location.hash = "workbench";
+    }
     else if (window.location.hash) window.history.replaceState(null, "", window.location.pathname);
     window.scrollTo({ top: 0 });
   }, []);
@@ -79,8 +145,8 @@ export function App() {
   // Starting an analysis from the landing page moves the user to the workbench, which is where the
   // run is actually watchable. The card on the marketing page still fills in — it is the same state.
   const analyzeAndOpen = useCallback(
-    (input: { owner: string; repo: string }) => {
-      void runAnalysis(input);
+    (input: RepoInput, how?: RunHow) => {
+      runAnalysis(input, how);
       go("workbench");
     },
     [runAnalysis, go],
@@ -89,13 +155,13 @@ export function App() {
   if (surface === "workbench") {
     return (
       <>
-        <Cursor />
+        <Cursor active={false} />
         <Workbench
           meta={meta}
           wake={wake}
           analysis={state}
           ask={ask}
-          onAnalyze={(input) => void runAnalysis(input)}
+          onAnalyze={runAnalysis}
           onAsk={(question) => void askQuestion(question)}
           onExit={() => go("site")}
           mode={mode}
@@ -128,5 +194,6 @@ export function App() {
 
 function readSurface(): Surface {
   if (typeof window === "undefined") return "site";
-  return window.location.hash.replace(/^#/, "") === "workbench" ? "workbench" : "site";
+  const hash = window.location.hash.replace(/^#/, "");
+  return hash === "workbench" || hash.startsWith("workbench/") ? "workbench" : "site";
 }

@@ -12,6 +12,7 @@ import { ANALYZER_VERSION } from "@codeflow/config";
 import { streamProgress } from "./routes/jobs.js";
 import { createInMemoryEventLogStore } from "./queues/eventLogStore.js";
 import { setAskHandlerForTests } from "./services/ragQaService.js";
+import { setAnalysisPreviewReaderForTests } from "./services/analysisPreviewService.js";
 import { clearAnalysisCacheForTests, saveAnalysis } from "./services/analysisCacheService.js";
 import { clearAnalysisJobsForTests, createAnalysisJob } from "./services/analysisJobService.js";
 import { clearRepositoryCacheForTests } from "./services/repositoryService.js";
@@ -27,6 +28,7 @@ describe("codeflow api", () => {
     setAnalysisQueueEnqueueForTests(null);
     setProgressSubscriberForTests(null);
     setAskHandlerForTests(null);
+    setAnalysisPreviewReaderForTests(null);
     clearAnalysisJobsForTests();
     clearAnalysisCacheForTests();
     clearRepositoryCacheForTests();
@@ -217,6 +219,46 @@ describe("codeflow api", () => {
     expect(response.body.message).toBe("Cached analysis returned.");
   });
 
+  it("POST /api/analyze answers from the cache WITHOUT a commit SHA when the head resolver knows it", async () => {
+    const seeded = await seedCachedAnalysis();
+    const asked: unknown[] = [];
+    const withHead = createApp({
+      headResolver: {
+        resolve: async (input) => {
+          asked.push(input);
+          return COMMIT_SHA;
+        },
+      },
+    });
+
+    const response = await request(withHead)
+      .post("/api/analyze")
+      .send({ mode: "public_hosted", owner: "facebook", repo: "react" })
+      .expect(202);
+
+    expect(response.body).toMatchObject({ cached: true, analysisId: seeded.id, status: "completed" });
+    // The worker's rule: the requested branch (implicitly "main") if it exists, else HEAD.
+    expect(asked).toEqual([{ owner: "facebook", repo: "react", branch: "main" }]);
+  });
+
+  it("POST /api/analyze queues exactly as before when the resolver cannot answer or finds no stored result", async () => {
+    await seedCachedAnalysis();
+    const enqueuedPayloads = withAvailableQueue();
+    for (const resolved of [null, "0123456789abcdef0123456789abcdef01234567"]) {
+      const withHead = createApp({ headResolver: { resolve: async () => resolved } });
+      const response = await request(withHead)
+        .post("/api/analyze")
+        .send({ mode: "public_hosted", owner: "facebook", repo: "react" })
+        .expect(202);
+      expect(response.body).toMatchObject({ status: "queued", cached: false });
+    }
+    // The resolved SHA is used only for the lookup; the worker still resolves the commit itself.
+    expect(enqueuedPayloads).toEqual([
+      expect.objectContaining({ commitSha: "pending-facebook-react-main" }),
+      expect.objectContaining({ commitSha: "pending-facebook-react-main" }),
+    ]);
+  });
+
   it("POST /api/analyze queues a job when the queue service is available", async () => {
     const enqueuedPayloads = withAvailableQueue();
 
@@ -324,6 +366,38 @@ describe("codeflow api", () => {
     });
   });
 
+  it("GET /api/analysis/:analysisId?view=web drops the fields the website never reads, keeping their counts", async () => {
+    const result: AnalysisResult = {
+      ...buildResult("web-view"),
+      inventory: { symbols: [{ name: "a" } as never], entryPoints: [], symbolCount: 1, loc: {} } as never,
+      graph: { nodes: [], edges: [], cpgEdges: [{ from: "a", to: "b" } as never] } as never,
+      ai: { rag: { chunks: [{ id: "c1" } as never, { id: "c2" } as never], chunkCount: 2, embeddingModel: "m", embeddingDim: 3 } } as never,
+    };
+    const record = await saveAnalysis({
+      repoFullName: "facebook/react",
+      repositoryRef: { provider: "github", owner: "facebook", name: "react" },
+      commitSha: COMMIT_SHA,
+      branch: "main",
+      mode: "public_hosted",
+      result,
+      durationMs: 1,
+      analyzerVersion: env.analyzerVersion,
+    });
+
+    const web = await request(app).get(`/api/analysis/${record.id}?view=web`).expect(200);
+    expect(web.headers["x-codeflow-view"]).toBe("web");
+    expect(web.body.inventory).toMatchObject({ symbols: [], symbolCount: 1 });
+    expect(web.body.graph.cpgEdges).toBeUndefined();
+    expect(web.body.ai.rag).toMatchObject({ chunks: [], chunkCount: 2 });
+
+    // The default stays the full result, for the CLI, the MCP server and every other client.
+    const full = await request(app).get(`/api/analysis/${record.id}`).expect(200);
+    expect(full.headers["x-codeflow-view"]).toBe("full");
+    expect(full.body.inventory.symbols).toHaveLength(1);
+    expect(full.body.graph.cpgEdges).toHaveLength(1);
+    expect(full.body.ai.rag.chunks).toHaveLength(2);
+  });
+
   it("GET /api/analysis/:analysisId returns the analysis directly", async () => {
     const seeded = await seedCachedAnalysis();
 
@@ -331,6 +405,36 @@ describe("codeflow api", () => {
 
     expect(response.body.id).toBe(seeded.id);
     expect(response.body.repository.owner).toBe("facebook");
+  });
+
+  it("GET /api/job/:id/preview is 404 PREVIEW_NOT_READY when there is no preview (here: no Mongo)", async () => {
+    const response = await request(app).get("/api/job/job-1/preview").expect(404);
+
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.body).toMatchObject({
+      error: { code: "PREVIEW_NOT_READY", details: { jobId: "job-1" } },
+    });
+  });
+
+  it("GET /api/job/:id/preview returns the stored map preview, uncached", async () => {
+    const preview = {
+      id: "job-1",
+      commitSha: COMMIT_SHA,
+      graph: { nodes: [{ id: "a.ts" }], edges: [] },
+      pipeline: { stages: [], status: "partial", inProgress: true, startedAt: "2026-12-01T00:00:00.000Z" },
+    };
+    const asked: string[] = [];
+    setAnalysisPreviewReaderForTests(async (jobId) => {
+      asked.push(jobId);
+      return jobId === "job-1" ? preview : null;
+    });
+
+    const response = await request(app).get("/api/job/job-1/preview").expect(200);
+
+    expect(asked).toEqual(["job-1"]);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.body).toEqual(preview);
+    await request(app).get("/api/job/other-job/preview").expect(404);
   });
 
   it("unknown job IDs return 404 error JSON", async () => {
