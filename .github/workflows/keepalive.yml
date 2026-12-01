@@ -1,0 +1,31 @@
+# Keep the hosted demo's API awake (Render's free plan sleeps a service after 15 minutes without
+# traffic, and the first visitor then waits through a cold start).
+#
+# OFF until the owner opts in: it runs only when the repository variable KEEPALIVE_URL is set
+# (Settings → Secrets and variables → Actions → Variables → New variable, e.g.
+# https://code-flow-8r09.onrender.com/health). Delete the variable to stop it.
+#
+# THE COST IS FREE-PLAN HOURS, NOT MONEY. One service awake all month is ~744 instance-hours against
+# Render's 750 free hours per workspace, so this only fits when it is the workspace's ONLY free web
+# service; past the cap Render suspends free services until the month ends. Render Starter ($7/month)
+# never sleeps and is the clean fix. GitHub may run scheduled workflows late, so an occasional cold
+# start can still happen.
+name: keep the demo awake
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  ping:
+    if: ${{ vars.KEEPALIVE_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: GET the health endpoint
+        env:
+          URL: ${{ vars.KEEPALIVE_URL }}
+        run: curl --silent --show-error --fail --max-time 90 --retry 2 --retry-delay 10 "$URL" > /dev/null

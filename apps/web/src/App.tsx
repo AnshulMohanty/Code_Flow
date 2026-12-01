@@ -7,7 +7,7 @@ import { useAnalysis } from "./lib/useAnalysis";
 import { useMeta } from "./lib/useMeta";
 import { useDemoSnapshot } from "./lib/useDemoSnapshot";
 import { useWake } from "./lib/useWake";
-import { parseRunHash, pinnedCommit, runHash, type RepoInput, type RunHow, type SharedRun } from "./lib/runLink";
+import { parseRunHash, pinnedCommit, runHash, tabFromHash, withTab, type RepoInput, type RunHow, type SharedRun } from "./lib/runLink";
 
 /**
  * TWO SURFACES, ONE RUN.
@@ -95,7 +95,7 @@ export function App() {
   const meta = useMeta(wake.status);
   // Lazily fetched as its own chunk, so it costs the entry bundle nothing — see useDemoSnapshot.
   const demo = useDemoSnapshot();
-  const { state, ask, analyze, askQuestion, queue, openLocalFile } = useAnalysis();
+  const { state, ask, analyze, askQuestion, queue, openLocalFile, retry } = useAnalysis();
   usePrefetchWorkbench();
   const [surface, setSurface] = useState<Surface>(() => readSurface());
   // A run asked for before the server could take it (asleep, or meta not read yet for pinning).
@@ -111,7 +111,7 @@ export function App() {
   const send = useCallback(
     (input: RepoInput, how: RunHow = {}, shared?: SharedRun) => {
       if (shared) return analyze(input, { withAi: false, ...(shared.commitSha ? { commitSha: shared.commitSha } : {}) });
-      const withAi = withAiFor(choice, availability);
+      const withAi = how.withAi ?? withAiFor(choice, availability);
       const commitSha = how.pin ? pinnedCommit(meta.facts?.indexed, `${input.owner}/${input.repo}`, withAi !== false) : undefined;
       return analyze(input, { withAi, ...(commitSha ? { commitSha } : {}) });
     },
@@ -154,10 +154,14 @@ export function App() {
     const owner = repository.owner;
     const repo = repository.name;
     if (!owner || !repo) return;
-    const hash = runHash({ owner, repo, ...(state.result.commitSha ? { commitSha: state.result.commitSha } : {}) });
+    // Keep the open tab (?tab=…) the workbench wrote, so a refresh lands on it.
+    const tab = tabFromHash(window.location.hash);
+    const base = runHash({ owner, repo, ...(state.result.commitSha ? { commitSha: state.result.commitSha } : {}) });
+    const hash = tab ? withTab(base, tab) : base;
     if (hash === lastHash.current || window.location.hash === hash) return;
     lastHash.current = hash;
-    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${hash}`);
+    // Keep the history entry's state (`fromSite`), so Back still knows where this entry came from.
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${hash}`);
   }, [surface, state.phase, state.result, state.local]);
 
   // Keep the hash and the surface in step, in both directions, so Back works.
@@ -173,15 +177,26 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  /**
+   * BACK MUST DO WHAT A VISITOR EXPECTS (2026-12-02). Entering the workbench from the site pushes an
+   * entry marked `fromSite`, so the browser's Back returns to the site. "← site" then steps BACK to
+   * that entry rather than adding one; arriving straight on a workbench link (no site entry behind
+   * it) it pushes the site instead, so Back returns to the workbench. It used to REPLACE the entry,
+   * which made Back after "← site" leave the app altogether.
+   */
   const go = useCallback((next: Surface) => {
     if (next === "workbench") void loadWorkbench();
-    setSurface(next);
-    // `replaceState` for the site, `pushState` for the workbench: entering a tool is a navigation a
-    // user expects Back to undo; returning to the marketing page is not a separate destination.
     if (next === "workbench") {
-      if (!window.location.hash.startsWith("#workbench")) window.location.hash = "workbench";
+      setSurface("workbench");
+      if (!window.location.hash.startsWith("#workbench")) {
+        window.history.pushState({ ...(window.history.state ?? {}), fromSite: true }, "", `${window.location.pathname}${window.location.search}#workbench`);
+      }
+    } else if ((window.history.state as { fromSite?: boolean } | null)?.fromSite) {
+      window.history.back(); // the hashchange that follows switches the surface
+    } else {
+      setSurface("site");
+      if (window.location.hash) window.history.pushState(null, "", `${window.location.pathname}${window.location.search}`);
     }
-    else if (window.location.hash) window.history.replaceState(null, "", window.location.pathname);
     window.scrollTo({ top: 0 });
   }, []);
 
@@ -207,6 +222,7 @@ export function App() {
           ask={ask}
           onAnalyze={runAnalysis}
           onOpenFile={(file) => void openLocalFile(file)}
+          onRetry={retry}
           onAsk={(question) => void askQuestion(question)}
           onExit={() => go("site")}
           mode={mode}
@@ -241,5 +257,5 @@ export function App() {
 function readSurface(): Surface {
   if (typeof window === "undefined") return "site";
   const hash = window.location.hash.replace(/^#/, "");
-  return hash === "workbench" || hash.startsWith("workbench/") ? "workbench" : "site";
+  return hash === "workbench" || hash.startsWith("workbench/") || hash.startsWith("workbench?") ? "workbench" : "site";
 }

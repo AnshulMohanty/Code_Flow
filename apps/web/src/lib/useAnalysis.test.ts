@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAnalysis } from "./useAnalysis";
+import { STALL_MS, useAnalysis } from "./useAnalysis";
 
 // jsdom has no EventSource; this fake lets a test push the server's SSE frames by hand.
 class FakeEventSource {
@@ -149,5 +149,35 @@ describe("useAnalysis — the run driver", () => {
     expect(result.current.state.phase).toBe("failed");
     expect(result.current.state.error).toMatch(/not a CodeFlow result\.json/);
   });
-});
 
+  it("reports a run with no progress for STALL_MS as stalled, and retry() sends the request again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let posts = 0;
+      stub((url) => {
+        if (url.endsWith("/api/analyze")) {
+          posts += 1;
+          return json({ jobId: `j${posts}`, status: "queued", cached: false }, 202);
+        }
+        throw new Error(`unrouted ${url}`);
+      });
+      const { result } = renderHook(() => useAnalysis());
+      await act(async () => {
+        await result.current.analyze({ owner: "a", repo: "b" }, { withAi: false });
+      });
+      expect(result.current.state.stalled).toBeFalsy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(STALL_MS + 6_000);
+      });
+      expect(result.current.state.stalled).toBe(true);
+      await act(async () => {
+        result.current.retry();
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(posts).toBe(2);
+      expect(result.current.state.stalled).toBeFalsy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

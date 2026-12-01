@@ -74,6 +74,14 @@ describe("codeflow api", () => {
     expect(response.body.warmup.tasks).toEqual([]);
   });
 
+  it("GET / tells a browser the API is up and links to the website, and gives clients JSON", async () => {
+    const page = await request(app).get("/").set("Accept", "text/html").expect(200);
+    expect(page.headers["content-type"]).toMatch(/html/);
+    expect(page.text).toMatch(/CodeFlow API is running/);
+    const json = await request(app).get("/").set("Accept", "application/json").expect(200);
+    expect(json.body).toMatchObject({ service: "codeflow-api", status: "ok", endpoints: { health: "/health" } });
+  });
+
   it("GET /health returns ok", async () => {
     const response = await request(app).get("/health").expect(200);
 

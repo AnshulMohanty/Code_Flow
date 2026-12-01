@@ -48,7 +48,7 @@ export function analyzeBlockedReason(wake: WakeState): string | null {
   if (wake.status === "waking") {
     return "Waking the server — it sleeps when nobody is using it. Pick a demo below and it opens the moment the server answers.";
   }
-  return "The server did not answer, so nothing can be analysed right now — try again in a few minutes.";
+  return "The server is not answering yet — it may be restarting after an update. This page keeps checking and unlocks by itself.";
 }
 
 export interface WakeState {
@@ -71,6 +71,9 @@ export const WAKE_BACKOFF_MS = [0, 2_000, 5_000, 10_000, 20_000, 30_000] as cons
 /** Per-attempt ceiling. A cold container can hold a socket open well past the point the answer is
  *  useful, and an attempt that never settles would stall the schedule behind it. */
 export const WAKE_ATTEMPT_TIMEOUT_MS = 8_000;
+
+/** After the schedule: one more try this often, only while the tab is visible, until it answers. */
+export const OFFLINE_RETRY_MS = 20_000;
 
 export interface UseWakeOptions {
   /** Injected in tests. Defaults to the global. */
@@ -125,9 +128,20 @@ export function useWake(options: UseWakeOptions = {}): WakeState {
         if (!live) return;
         const next = index + 1;
         if (next >= WAKE_BACKOFF_MS.length) {
-          // Exhausted. OFFLINE is an honest terminal state: on a free tier it usually means the
-          // monthly instance-hour cap was hit, which retrying cannot fix.
+          // Past the cold-start schedule: say OFFLINE, but KEEP TRYING, slowly, while the tab is
+          // visible (2026-12-02). It used to stop for good, so a page opened during a redeploy (the
+          // service restarts for a few minutes) said "offline" forever after the server was back.
+          // Once /health answers the schedule ends, so this never keeps a running server awake.
           setState((current) => ({ status: "offline", attempts: current.attempts, reachable: false }));
+          const retry = () => {
+            if (!live) return;
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+              timers.push(window.setTimeout(retry, OFFLINE_RETRY_MS));
+              return;
+            }
+            void attempt(WAKE_BACKOFF_MS.length - 1);
+          };
+          timers.push(window.setTimeout(retry, OFFLINE_RETRY_MS));
           return;
         }
         timers.push(window.setTimeout(() => void attempt(next), WAKE_BACKOFF_MS[next]));

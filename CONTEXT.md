@@ -16,7 +16,7 @@ to real files and lines. The owner's aims: a resume project that shows **measure
 |---|---|
 | `apps/api` | Express API. Also runs the worker in-process on the hosted demo (`RUN_WORKER_IN_PROCESS=true`). |
 | `apps/worker` | BullMQ consumer: clone → pipeline → save. `processors/pipelineJobProcessor.ts` is the job. |
-| `apps/web` | The website (Vite + React): marketing site + dark "workbench". `src/lib/useAnalysis.ts` drives a run. |
+| `apps/web` | The website (Vite + React): landing page (`src/site/`, its only call to action is "Open workbench") + the dark workbench (`src/workbench/`: System, Explore, Impact). `src/lib/useAnalysis.ts` drives a run. |
 | `apps/mcp`, `apps/local-cli` | MCP server; the offline CLI (`codeflow-local`, not on npm yet). |
 | `packages/analyzers` | The 8-stage pipeline (`src/pipeline/orchestrator.ts`, `src/stages/*`), providers, embedding. |
 | `packages/*` | parsers (tree-sitter), graph, retrieval (pgvector/text stores), agents, config, shared-types, eval, … |
@@ -44,7 +44,8 @@ strings or DB usernames go in this repo or in chat.
 
 ## AI and cost
 
-- OpenAI only: `gpt-4.1-mini` (guide) and `text-embedding-3-small` (Q&A index).
+- OpenAI only: `gpt-4.1-mini` (guide and answers) and `text-embedding-3-small` (Q&A index).
+- **Map only is the default** (2026-12-02, the owner's call): AI is an opt-in on top, offered after a map.
 - Budget: a few dollars of prepaid credit with auto-recharge **off** — that is the hard cap. Guards:
   `DAILY_LLM_BUDGET` 400,000 and `DAILY_EMBEDDING_BUDGET` 3,000,000 tokens/day (all visitors),
   `DAILY_AI_ANALYSES_PER_IP` 5, `DAILY_QUESTIONS_PER_IP` 25, `MAX_INDEX_CHUNKS` 4000.

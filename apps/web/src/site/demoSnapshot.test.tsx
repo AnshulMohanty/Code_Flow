@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseDemoSnapshot, snapshotLabel, type DemoSnapshot } from "../lib/demoSnapshot";
 import { DEMO_REPOS, demoFullName, isDemoRepo } from "../lib/demoRepos";
@@ -109,7 +109,7 @@ describe("the curated demo allowlist", () => {
   });
 });
 
-describe("MarketingSite renders a snapshot only WITH its provenance", () => {
+describe("the landing page shows a snapshot only WITH its provenance", () => {
   // Imported lazily so the mock below is installed before the module graph is built.
   let MarketingSite: typeof import("./MarketingSite").MarketingSite;
 
@@ -137,56 +137,42 @@ describe("MarketingSite renders a snapshot only WITH its provenance", () => {
     );
   }
 
-  it("shows the banner, the repository, the date and the limitations", async () => {
-    renderWith(snapshot());
-    await waitFor(() => expect(document.querySelector('[data-snapshot="true"]')).toBeInTheDocument());
-    // Scoped to the banner: once the snapshot is rendered the repository name legitimately appears
-    // elsewhere on the page too, and an unscoped query would match those as well.
-    const banner = document.querySelector('[data-snapshot="true"]') as HTMLElement;
-    expect(within(banner).getByText(/Pre-computed demo/i)).toBeInTheDocument();
-    // It appears twice inside the banner on purpose — once as the heading and once in the
-    // provenance line — so this asserts presence, not uniqueness.
-    expect(within(banner).getAllByText(/not a live run/i).length).toBeGreaterThan(0);
-    expect(within(banner).getByText(/acme.demo-repo/)).toBeInTheDocument();
-    expect(within(banner).getByText(/No AI summary/i)).toBeInTheDocument();
-    expect(within(banner).getByText(/codeflow-local/i)).toBeInTheDocument();
-  });
-
-  it("links the pinned commit, so any claim on screen can be checked against the source", () => {
-    renderWith(snapshot());
-    const link = screen.getByRole("link", { name: /view the commit/i });
-    expect(link).toHaveAttribute("href", expect.stringContaining("a".repeat(40)));
-  });
-
-  it("labels the HERO MAP with the snapshot's repository, commit and how much of it is drawn", () => {
-    // The hero graph is drawn from the snapshot's REAL graph, so the label beside it must say which
-    // analysis it is, that it is not a live run, and that it is a cut of the whole.
+  it("labels the map with the repository, the commit, the date, that it is not a live run, and how much is drawn", () => {
     const demo = snapshot();
     renderWith(demo);
     const label = document.querySelector('[data-hero-graph-label="true"]') as HTMLElement;
     expect(label).toBeInTheDocument();
     expect(label).toHaveTextContent("acme/demo-repo @ " + "a".repeat(7));
-    expect(label).toHaveTextContent(/pre-computed demo, not a live run/i);
+    expect(label).toHaveTextContent(/pre-computed demo \(2026-09-15, offline\), not a live run/i);
     const total = demo.result.graph!.nodes.length;
     const connected = new Set(demo.result.graph!.edges.flatMap((edge) => [edge.from, edge.to])).size;
-    expect(label).toHaveTextContent(`${connected} of ${total} modules drawn`);
-    // No fine pointer in jsdom, so no hover invitation is made — it is only offered when true.
-    expect(screen.queryByText(/hover any module/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/representative shape/i)).not.toBeInTheDocument();
+    expect(label).toHaveTextContent(`${connected} of ${total} files drawn`);
   });
 
-  it("renders NO banner and keeps the empty state when there is no snapshot", () => {
-    renderWith(null);
-    expect(document.querySelector('[data-snapshot="true"]')).not.toBeInTheDocument();
-    expect(screen.getByText(/Nothing resolved yet/i)).toBeInTheDocument();
+  it("links the pinned commit, so anything on the page can be checked against the source", () => {
+    renderWith(snapshot());
+    const link = within(document.querySelector('[data-hero-graph-label="true"]') as HTMLElement).getByRole("link");
+    expect(link).toHaveAttribute("href", "https://github.com/acme/demo-repo/tree/" + "a".repeat(40));
   });
 
-  it("offers the demo strip while the backend is still waking", () => {
-    // The strip is the thing that works soonest: a cached result needs the API but not the queue and
-    // not a provider. Offering it is what turns "come back in a minute" into "look at this meanwhile".
+  it("says what the snapshot does NOT have — the AI stages were skipped, so nothing shown is generated", () => {
+    renderWith(snapshot());
+    const how = document.getElementById("how") as HTMLElement;
+    expect(within(how).getAllByText(/skipped here/i).length).toBeGreaterThan(0);
+  });
+
+  it("draws no map, and names no repository, when there is no snapshot and no run", () => {
     renderWith(null);
-    for (const demo of DEMO_REPOS) {
-      expect(screen.getByText(demo.label)).toBeInTheDocument();
-    }
+    expect(document.querySelector('[data-hero-graph-label="true"]')).not.toBeInTheDocument();
+    expect(document.querySelector(".hero-canvas")).not.toBeInTheDocument();
+    expect(screen.queryByText(/acme\/demo-repo/)).not.toBeInTheDocument();
+  });
+
+  it("the only call to action is the workbench — no repo field, mode switch or demo chips on the landing page", () => {
+    renderWith(snapshot());
+    expect(screen.queryByLabelText(/GitHub repository/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    for (const demo of DEMO_REPOS) expect(screen.queryByRole("button", { name: demo.label })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Open (the )?workbench/i }).length).toBeGreaterThan(0);
   });
 });

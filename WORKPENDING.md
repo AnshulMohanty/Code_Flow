@@ -10,14 +10,13 @@ update this file (and move finished items to the log at the bottom).
 2. **Owner: add the cache header in the Render dashboard** (the static site was made in the dashboard,
    so `render.free.yaml` does not apply to it): *codeflow-web → Settings → Headers → Add*:
    path `/assets/*`, name `Cache-Control`, value `public, max-age=31536000, immutable`.
-3. **Claude: re-warm psf/requests** once the deploy is live (its Q&A failed on a PNG; fixed in this
-   change): `node scripts/prewarm-demos.mjs https://code-flow-8r09.onrender.com --only psf/requests`,
-   then confirm `runMode full`. Costs about $0.004.
-4. **Claude: measure live** once deployed, so `DESIGN.md` §7 gets live numbers: a Code_Flow run with AI
-   (last: 115 s, map ready at ~31 s) for the map preview and parallel embedding (about $0.015); one
-   streamed question (time to first step and first text, against ~12 s of nothing before; under a
-   cent); and `scripts/web-perf.mjs --url https://code-flow-1.onrender.com` on the real host (HTTP/2),
-   which the local HTTP/1.1 preview cannot stand in for.
+3. **Done 2026-12-02:** psf/requests re-run with AI (full, 28.5 s) and the live measurements (map at
+   34.1 s, final 104.9 s; Q&A index 77 → 59.8 s; a streamed answer's first step at 4.3 s) — DESIGN §7.
+4. **Owner (optional): stop the cold starts.** Either Render Starter ($7/month, never sleeps, the clean
+   fix) or the free keep-alive: set the repository variable `KEEPALIVE_URL` =
+   `https://code-flow-8r09.onrender.com/health` (Settings → Secrets and variables → Actions →
+   Variables). One service awake all month is ~744 of Render's 750 free hours, so only if it is the
+   workspace's only free service.
 5. **Owner: publish to npm.** Add the `NPM_TOKEN` repository secret (npmjs.com → Access Tokens →
    Granular, read/write, bypass 2FA), then tell Claude; Claude pushes tag `v0.1.0`, which publishes
    `codeflow-local` and creates the GitHub release; Claude then checks `npx codeflow-local analyze .`.
@@ -46,6 +45,13 @@ update this file (and move finished items to the log at the bottom).
   Code_Flow, 2026-12-01).
 - Owner (optional): a custom domain; tick "Publish to Marketplace" on the first release.
 
+- Claude: the Q&A agent repeats identical tool calls (live: `search_code "createApplication"` four times
+  in one answer). Answer a repeated call from the turn's own results and nudge the model to answer —
+  fewer turns, lower cost; measure turns and cost before/after on the eval set.
+
+- Claude: `styles.css` still holds the old landing and C4 rules the redesign no longer uses (the forks
+  left them by agreement); remove them with a selector check, then re-measure CSS bytes.
+
 ## Later (postponed by the owner until after the deploy)
 
 - Phase 1 languages: Rust and PHP (plans in `DESIGN.md` §7), then Kotlin.
@@ -54,6 +60,13 @@ update this file (and move finished items to the log at the bottom).
   on a third-party suite.
 
 ## Log
+
+- **2026-12-02 (redesign)** — Landing rebuilt to the owner's brief (no buzzwords, one call to action, map
+  beside the headline, scroll-driven pipeline, live reference checker, sourced numbers); workbench
+  rebuilt (clean header, live progress screen, System map with sticky selection and module card,
+  Explore and Impact made plain); Map only by default with an AI offer; API root page; the site
+  recovers by itself after a redeploy; stalled runs offer Try again; tab in the URL; Back fixed.
+  Measured: landing CLS 0, 425 page elements; Kubernetes load freeze on a phone CPU 1,075 → 401 ms.
 
 - **2026-12-01 (frontend pass)** — Measured first (`scripts/web-perf.mjs`, `docs/perf/`): landing layout
   shift 0.302 → 0.001 (self-hosted fonts, preloaded on wide screens only, `optional`; a fixed status

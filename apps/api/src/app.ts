@@ -1,6 +1,7 @@
 import express from "express";
 import { createAnalyzeRouter } from "./routes/analyze.js";
 import { healthRouter } from "./routes/health.js";
+import { rootRouter } from "./routes/root.js";
 import { metaRouter } from "./routes/meta.js";
 import { jobsRouter } from "./routes/jobs.js";
 import { resultsRouter } from "./routes/results.js";
@@ -57,6 +58,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const dailyCaps =
     options.dailyCaps ?? createDailyCaps(options.rateLimit?.store ? { store: options.rateLimit.store } : {});
 
+  app.use(rootRouter);
   app.use(healthRouter);
   // Read-only chrome facts (version, build, measured p50, real recents). Not rate-limited: it spends
   // nothing, and the UI reads it on every page load.

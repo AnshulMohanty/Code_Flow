@@ -333,7 +333,7 @@ const kb = (n) => Math.round(n / 102.4) / 10;
 async function landing(tab) {
   const bytes = await prepare(tab);
   await tab.send("Page.navigate", { url: `${BASE}/` });
-  await waitFor(tab, "document.querySelector('.hero')", 60_000, "the hero");
+  await waitFor(tab, "document.querySelector('.hero, .lp-hero')", 60_000, "the hero");
   await waitFor(tab, "document.readyState === 'complete'", 60_000, "load");
   await waitQuiet(tab);
   const p = await tab.evaluate("({ fcp: window.__perf.fcp, lcp: window.__perf.lcp, cls: window.__perf.cls })");
@@ -368,15 +368,15 @@ async function workbenchInteractions(tab, out) {
   await tap(tab, "[...document.querySelectorAll('[role=tab]')].find((b) => /EXPLORE/.test(b.textContent))");
   // INP says how fast the tap ANSWERED; with a transition the new tab can still take longer to
   // appear, so the time until its content exists is recorded too (node clock, ±50 ms).
-  out.tabContentMs = await waitFor(tab, "document.querySelector('.explore .chip')", 120_000, "the Explore tab").then(() => Date.now() - started);
+  out.tabContentMs = await waitFor(tab, "document.querySelector('[data-lane-chip]')", 120_000, "the Explore tab").then(() => Date.now() - started);
   out.inpTabSwitchMs = await inpSince(tab, t);
 
   t = await pageNow(tab);
-  await tap(tab, "[...document.querySelectorAll('.explore .chip')].find((b) => !b.disabled && b.getAttribute('aria-pressed') === 'false')");
+  await tap(tab, "[...document.querySelectorAll('[data-lane-chip]')].find((b) => !b.disabled && b.getAttribute('aria-pressed') === 'false')");
   out.inpFilterMs = await inpSince(tab, t);
 
   t = await pageNow(tab);
-  await tap(tab, "document.querySelector('.mod-row')");
+  await tap(tab, "document.querySelector('[data-pick-module]')");
   out.inpSelectModuleMs = await inpSince(tab, t);
   Object.assign(out, await heapAndNodes(tab));
 }
@@ -446,7 +446,7 @@ async function local(tab) {
   }
 
   // Scrolling the full module list: long tasks while it scrolls (frames the user would see stutter).
-  const list = "document.querySelector('[data-virtual-list]') || document.querySelector('.mod-list')";
+  const list = "document.querySelector('[data-virtual-list]') || document.querySelector('.xp')";
   if (await tab.evaluate(`!!(${list})`)) {
     const box = await tab.evaluate(`(() => { const r = (${list}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 200) }; })()`);
     const t3 = await pageNow(tab);

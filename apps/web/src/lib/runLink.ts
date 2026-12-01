@@ -24,6 +24,11 @@ export interface RepoInput {
 /** How a run was asked for. `pin` = open at a stored commit when there is one (demo buttons). */
 export interface RunHow {
   pin?: boolean;
+  /**
+   * Overrides the visitor's mode for this one request — "add AI to this map" asks for AI while the
+   * switch still says Map only (a state update would not land before the request is sent).
+   */
+  withAi?: boolean;
 }
 
 export type AnalyzeHandler = (input: RepoInput, how?: RunHow) => void;
@@ -37,7 +42,7 @@ const SHA = /^[0-9a-f]{7,40}$/;
 
 /** `#workbench/owner/repo@sha` (or without `@sha`) → the run it names; anything else → null. */
 export function parseRunHash(hash: string): SharedRun | null {
-  const match = hash.replace(/^#/, "").match(/^workbench\/([^/]+)\/([^/@]+)(?:@([^/]+))?\/?$/);
+  const match = withoutQuery(hash).replace(/^#/, "").match(/^workbench\/([^/]+)\/([^/@]+)(?:@([^/]+))?\/?$/);
   if (!match) return null;
   const [, owner, repo, commitSha] = match;
   if (!PART.test(owner) || !PART.test(repo)) return null;
@@ -88,4 +93,38 @@ export function recentRepos(indexed: readonly Indexed[] | undefined): Indexed[] 
 export function demoCaption(indexed: readonly Indexed[] | undefined, demoNames: readonly string[]): string {
   const stored = new Set((indexed ?? []).map((entry) => entry.repoFullName.toLowerCase()));
   return demoNames.some((name) => stored.has(name.toLowerCase())) ? "demos — already analysed, open one:" : "demos:";
+}
+
+// ── The open tab, kept in the hash so a refresh (or a shared link) lands on it ────────────────
+// `#workbench/owner/repo@sha?tab=explore`. Written with replaceState: switching tabs is not a
+// navigation Back should step through.
+
+export type HashTab = "system" | "explore" | "impact" | "domains";
+const TABS: readonly HashTab[] = ["system", "explore", "impact", "domains"];
+
+function withoutQuery(hash: string): string {
+  const at = hash.indexOf("?");
+  return at < 0 ? hash : hash.slice(0, at);
+}
+
+export function tabFromHash(hash: string): HashTab | null {
+  const at = hash.indexOf("?");
+  if (at < 0) return null;
+  const tab = new URLSearchParams(hash.slice(at + 1)).get("tab");
+  return tab && (TABS as readonly string[]).includes(tab) ? (tab as HashTab) : null;
+}
+
+/** The same hash with `tab` set ("system", the default, is left out). */
+export function withTab(hash: string, tab: HashTab): string {
+  const base = withoutQuery(hash) || "#workbench";
+  return tab === "system" ? base : `${base}?tab=${tab}`;
+}
+
+/** Replace the current URL's hash with one carrying `tab` (no history entry). */
+export function writeTabToUrl(tab: HashTab): void {
+  if (typeof window === "undefined") return;
+  const next = withTab(window.location.hash, tab);
+  if (next !== window.location.hash) {
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${next}`);
+  }
 }

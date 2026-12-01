@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useWake, WAKE_BACKOFF_MS } from "./useWake";
+import { OFFLINE_RETRY_MS, useWake, WAKE_BACKOFF_MS } from "./useWake";
 
 /**
  * THE TWO PROPERTIES THAT MATTER, and they pull in opposite directions:
@@ -102,24 +102,39 @@ describe("useWake — a visitor wakes the backend; nothing on a schedule does", 
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
-  it("gives up as OFFLINE once the schedule is exhausted, rather than retrying forever", async () => {
-    // On a free tier a persistent failure usually means the monthly instance-hour cap was reached,
-    // and no amount of retrying fixes that. An honest terminal state beats an eternal spinner.
+  it("says OFFLINE after the schedule, keeps checking slowly, and recovers by itself (a redeploy)", async () => {
+    // A page opened while the service restarts used to say "offline" forever. Now it keeps one slow
+    // check going while the tab is visible, and the first answer unlocks the page.
+    let up = false;
     const fetchImpl = vi.fn(async () => {
-      throw new Error("ECONNREFUSED");
+      if (!up) throw new Error("ECONNREFUSED");
+      return new Response("{}", { status: 200 });
     });
     const { result } = wake(fetchImpl);
 
     for (let i = 0; i < WAKE_BACKOFF_MS.length; i++) await tick(i);
-
     expect(result.current.status).toBe("offline");
     expect(result.current.reachable).toBe(false);
-    expect(fetchImpl).toHaveBeenCalledTimes(WAKE_BACKOFF_MS.length);
+    const callsAtOffline = fetchImpl.mock.calls.length;
 
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OFFLINE_RETRY_MS + 10);
+    });
+    expect(fetchImpl.mock.calls.length).toBe(callsAtOffline + 1);
+    expect(result.current.status).toBe("offline");
+
+    up = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OFFLINE_RETRY_MS + 10);
+    });
+    expect(result.current.status).toBe("ready");
+
+    // Answered: nothing further, however long the tab stays open.
+    const callsAtReady = fetchImpl.mock.calls.length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
     });
-    expect(fetchImpl).toHaveBeenCalledTimes(WAKE_BACKOFF_MS.length);
+    expect(fetchImpl.mock.calls.length).toBe(callsAtReady);
   });
 
   it("treats a non-2xx as REACHABLE — the process is up and routing, which is the question asked", async () => {

@@ -49,8 +49,13 @@ export function aiAvailability(meta: MetaState): AiAvailability {
 }
 
 /** The default choice: Map + AI when the server can do it, Map only otherwise. */
-export function defaultChoice(availability: AiAvailability): AiChoice {
-  return availability.enabled ? "map-ai" : "map-only";
+/**
+ * MAP ONLY BY DEFAULT (2026-12-02, the owner's call). The map is the product and it is free; AI is
+ * an opt-in on top (a guide and Q&A, paid from a small credit, capped per visitor), offered after a
+ * map-only run rather than spent on every first click.
+ */
+export function defaultChoice(_availability: AiAvailability): AiChoice {
+  return "map-only";
 }
 
 /**

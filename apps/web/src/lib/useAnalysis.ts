@@ -76,6 +76,12 @@ export interface AnalysisState {
   /** The `withAi` this run was requested with (undefined = not sent). Lets a resolving view say
    *  "map only — not requested" instead of "not configured" before the result arrives. */
   requestedWithAi?: boolean;
+  /**
+   * True when a run has shown no progress for STALL_MS (2026-12-02). Seen live: a run requested while
+   * the service was restarting after a deploy sat on "queued" with nothing to say. The view offers
+   * `retry()`; any progress clears it.
+   */
+  stalled?: boolean;
 }
 
 export interface AnalyzeOptions {
@@ -91,6 +97,9 @@ export interface AnalyzeOptions {
  * large map takes a moment to write. Asking stops as soon as the run settles.
  */
 const PREVIEW_RETRY_MS = 1_000;
+
+/** No stage event and no change in the job's status for this long ⇒ the run is reported stalled. */
+export const STALL_MS = 45_000;
 const PREVIEW_ATTEMPTS = 15;
 
 export interface AskState {
@@ -135,6 +144,9 @@ export function useAnalysis() {
   const sourceRef = useRef<EventSource | null>(null);
   const pollRef = useRef<number | null>(null);
   const activeJobRef = useRef<string | null>(null);
+  /** When the running job last showed any sign of life, and the request to repeat on retry. */
+  const lastProgressAt = useRef(0);
+  const lastRequest = useRef<{ input: { owner: string; repo: string }; options: AnalyzeOptions } | null>(null);
   const settledRef = useRef(false);
   /** The file read in flight; a newer read, run or reset makes an older one's answer stale. */
   const fileTokenRef = useRef<object | null>(null);
@@ -201,7 +213,14 @@ export function useAnalysis() {
         try {
           const progress = await getJob(jobId);
           if (activeJobRef.current !== jobId) return;
-          setState((current) => ({ ...current, progress }));
+          setState((current) => {
+            if (current.progress?.status !== progress.status || current.progress?.percent !== progress.percent) {
+              lastProgressAt.current = Date.now();
+            }
+            return current.stalled && current.progress?.status !== progress.status
+              ? { ...current, progress, stalled: false }
+              : { ...current, progress };
+          });
           if (progress.status === "completed" || progress.status === "failed") {
             await finalize(jobId, progress);
           }
@@ -260,6 +279,8 @@ export function useAnalysis() {
       teardown();
       fileTokenRef.current = null;
       settledRef.current = false;
+      lastRequest.current = { input, options };
+      lastProgressAt.current = Date.now();
       const target = `${input.owner}/${input.repo}`;
       setState({
         ...IDLE,
@@ -289,6 +310,7 @@ export function useAnalysis() {
         const source = streamJobEvents(created.jobId, {
           onStageEvent: (event) => {
             if (activeJobRef.current !== created.jobId) return;
+            lastProgressAt.current = Date.now();
             setState((current) => {
               // MERGE, never replace: a replayed event for a stage that already reported must not
               // make a finished stage look unfinished.
@@ -296,7 +318,7 @@ export function useAnalysis() {
               const existing = next.get(event.stage);
               const terminal = (status: string) => status === "completed" || status === "failed" || status === "skipped";
               if (!existing || !terminal(existing.status) || terminal(event.status)) next.set(event.stage, event);
-              return { ...current, events: next };
+              return { ...current, events: next, stalled: false };
             });
             // The map's last stage is done. With AI requested there is more to wait for, so show
             // the map now (a map-only run is about to finish anyway).
@@ -446,5 +468,23 @@ export function useAnalysis() {
     [state.jobId],
   );
 
-  return { state, ask, analyze, askQuestion, reset, queue, openLocalFile };
+  // THE STALL WATCHDOG: a running job that has said nothing for STALL_MS is reported, not waited on.
+  useEffect(() => {
+    if (state.phase !== "running") return;
+    const timer = window.setInterval(() => {
+      if (settledRef.current || !activeJobRef.current) return;
+      if (Date.now() - lastProgressAt.current >= STALL_MS) {
+        setState((current) => (current.phase === "running" && !current.stalled ? { ...current, stalled: true } : current));
+      }
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [state.phase]);
+
+  /** Send the last run's request again (after a stall or a failure). */
+  const retry = useCallback(() => {
+    const last = lastRequest.current;
+    if (last) void analyze(last.input, last.options);
+  }, [analyze]);
+
+  return { state, ask, analyze, askQuestion, reset, queue, openLocalFile, retry };
 }

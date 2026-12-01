@@ -86,12 +86,13 @@ than the hosted cap opens from the CLI instead: `codeflow-local analyze . --out 
 `scripts/web-perf.mjs` drives Chrome on a throttled phone profile (4× CPU, slow 4G) and a laptop
 profile; method and raw runs in [docs/perf](docs/perf/README.md).
 
-| | Measured (2026-12-01) |
+| | Measured (2026-12-02) |
 |---|---|
-| Landing layout shift (CLS) | 0.302 → **0.001** |
-| Landing first paint, phone / laptop | 1.75 s / 0.29 s |
-| Kubernetes in the workbench (26,727 modules) | 892 page elements (107,684 without list virtualization) |
-| Slowest interaction there, phone CPU | 72 ms (filter); tab switch 352 → 40 ms |
+| Landing layout shift (CLS) | 0.302 → **0** |
+| Landing first paint, phone / laptop | 1.76 s / 0.30 s |
+| Landing page elements | 425 |
+| Kubernetes in the workbench (26,727 modules) | opens in 0.6 s on a laptop; page elements stay bounded (107,684 without list virtualization) |
+| Slowest interaction there, phone CPU | 88 ms (select a module); tab switch 352 → 32 ms |
 
 ### The one claim worth checking
 

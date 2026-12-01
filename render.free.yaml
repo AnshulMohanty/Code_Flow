@@ -13,8 +13,10 @@
 #   starter  $7/month (render.com/pricing, 2026-11-25). Never sleeps, 0.5 CPU: answers instantly and
 #            analyses ~5x faster. Same 512 MB, so MAX_REPO_FILES stays the same.
 #
-# There is deliberately NO keep-alive pinger on the free plan: holding the container awake burns the
-# free ~750 instance-hours and Render then SUSPENDS the service for the rest of the month.
+# Keep-alive is OPT-IN: .github/workflows/keepalive.yml pings /health every 10 minutes once the
+# repository variable KEEPALIVE_URL is set. One service awake all month is ~744 of the free ~750
+# instance-hours, so it fits only when this is the workspace's only free web service — past the cap
+# Render SUSPENDS free services for the rest of the month. Starter ($7/month) is the clean fix.
 
 services:
   # ── API + the analysis worker, in one process ───────────────────────────────────────────────

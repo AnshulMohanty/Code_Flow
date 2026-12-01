@@ -36,8 +36,9 @@ describe("analyzeBlockedReason — one definition, two surfaces", () => {
 
   it("when offline, does NOT promise it is coming — that would be the spinner again in words", () => {
     const reason = analyzeBlockedReason(wakeState("offline"))!;
-    expect(reason).toMatch(/did not answer/i);
-    expect(reason).not.toMatch(/waking|\d+ seconds/i);
+    expect(reason).toMatch(/not answering yet/i);
+    expect(reason).toMatch(/keeps checking/i);
+    expect(reason).not.toMatch(/\d+ seconds/i);
   });
 });
 

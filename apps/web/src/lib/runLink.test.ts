@@ -70,3 +70,17 @@ describe("recentRepos and demoCaption", () => {
     expect(demoCaption([entry("psf/requests", SHA, "2026-11-01T00:00:00.000Z")], ["PSF/requests"])).toMatch(/already analysed/);
   });
 });
+
+import { tabFromHash, withTab } from "./runLink";
+
+describe("the open tab in the hash", () => {
+  it("reads and writes ?tab= without touching the run link", () => {
+    const hash = "#workbench/expressjs/express@43fca52d28a422c8be48fd489cbd4f2d6152bab6";
+    expect(withTab(hash, "impact")).toBe(`${hash}?tab=impact`);
+    expect(tabFromHash(`${hash}?tab=impact`)).toBe("impact");
+    expect(withTab(`${hash}?tab=impact`, "system")).toBe(hash);
+    expect(tabFromHash(hash)).toBeNull();
+    expect(tabFromHash("#workbench?tab=nonsense")).toBeNull();
+    expect(parseRunHash(`${hash}?tab=explore`)).toMatchObject({ owner: "expressjs", repo: "express" });
+  });
+});

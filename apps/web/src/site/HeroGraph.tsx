@@ -3,11 +3,12 @@ import type { HeroGraphLayout, HeroNode } from "../lib/heroGraph";
 import { hasFinePointer, prefersReducedMotion } from "../lib/motion";
 
 /**
- * THE HERO CANVAS — a real dependency graph behind the headline.
+ * THE HERO CANVAS — a real dependency graph, in its own frame beside the headline (2026-12-02: it
+ * used to sit behind the headline, which hid both).
  *
  * The drawing engine is the design's own (radial rings, curved edges bundled toward the centre, a
  * travelling dash showing import direction, hover lighting a module's whole downstream by hop
- * distance, a gentle zoom toward the focus as the page scrolls). The DATA is not: every node and
+ * distance; a click or a tap PINS a module so it works without a mouse). The DATA is not: every node and
  * edge comes from `buildHeroGraph`, i.e. from one real analysis, and the component that mounts this
  * labels it with that analysis's repository and commit.
  *
@@ -46,10 +47,10 @@ const C = {
 };
 /** Labels are reserved for the most connected modules — everything else is a dot until hovered. */
 const LABELLED = 9;
-const OFF_X = 0.17;
-const OFF_Y = 0.03;
-const ZOOM = 1.06;
-const MAX_ZOOM = 1.2;
+const OFF_X = 0;
+const OFF_Y = 0;
+const ZOOM = 1;
+const MAX_ZOOM = 1.6;
 
 export function HeroGraph({ layout, onHover }: HeroGraphProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -122,6 +123,8 @@ function createEngine(
   let first = true;
   let scrollP = 0;
   let hover: LiveNode | null = null;
+  // A module clicked or tapped stays lit until the next click — hover alone is not reachable by touch.
+  let pinned: LiveNode | null = null;
   let hoverT = 0;
   let blast: Map<number, number> | null = null;
   let pointer: { x: number; y: number } | null = null;
@@ -186,48 +189,57 @@ function createEngine(
     return seen;
   };
 
-  const onMove = (event: MouseEvent) => {
+  const nearest = (clientX: number, clientY: number, slack: number): LiveNode | null => {
     const rect = canvas.getBoundingClientRect();
-    pointer = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    const w = toWorld(pointer.x, pointer.y);
+    const w = toWorld(clientX - rect.left, clientY - rect.top);
     let best: LiveNode | null = null;
     let bestDistance = Infinity;
     for (const node of nodes) {
       // Picked in SCREEN pixels so the hit area stays the same size at any zoom.
-      const hit = node.radius + 9;
+      const hit = node.radius * cam.s + slack;
       const distance = Math.hypot(node.px - w.x, node.py - w.y) * cam.s;
       if (distance < hit && distance < bestDistance) {
         bestDistance = distance;
         best = node;
       }
     }
+    return best;
+  };
+
+  const focusOn = (next: LiveNode | null) => {
+    if (next === hover) return;
+    hover = next;
+    hoverT = performance.now();
+    blast = hover ? blastOf(hover.index) : null;
+    report(hover ? { label: hover.label, downstream: hover.downstream, hops: hover.hops, area: hover.area } : null);
+  };
+
+  const onMove = (event: MouseEvent) => {
+    const rect = canvas.getBoundingClientRect();
+    pointer = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const best = nearest(event.clientX, event.clientY, 9);
     canvas.style.cursor = best ? "pointer" : "default";
-    if (best !== hover) {
-      hover = best;
-      hoverT = performance.now();
-      blast = hover ? blastOf(hover.index) : null;
-      report(hover ? { label: hover.label, downstream: hover.downstream, hops: hover.hops, area: hover.area } : null);
-    }
+    focusOn(best ?? pinned);
     if (still) draw(performance.now());
   };
   const onLeave = () => {
     pointer = null;
-    if (hover) {
-      hover = null;
-      blast = null;
-      report(null);
-    }
+    focusOn(pinned);
     if (still) draw(performance.now());
+  };
+  const onClick = (event: MouseEvent) => {
+    const best = nearest(event.clientX, event.clientY, 14);
+    pinned = best && best !== pinned ? best : null;
+    focusOn(pinned ?? (hoverable ? best : null));
+    draw(performance.now());
   };
   if (hoverable) {
     canvas.addEventListener("mousemove", onMove);
     canvas.addEventListener("mouseleave", onLeave);
   }
+  canvas.addEventListener("click", onClick);
 
-  const onScroll = () => {
-    scrollP = Math.max(0, Math.min(1, window.scrollY / (window.innerHeight || 800)));
-  };
-  if (!still) window.addEventListener("scroll", onScroll, { passive: true });
+  const onScroll = () => undefined;
 
   const hopWeight = (d: number) => (d <= 1 ? 1 : d === 2 ? 0.72 : d === 3 ? 0.4 : 0.22);
 
@@ -403,12 +415,12 @@ function createEngine(
     ctx.restore();
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.font = '9px "Martian Mono", ui-monospace, monospace';
+    ctx.font = '10.5px "Martian Mono", ui-monospace, monospace';
     ctx.textBaseline = "middle";
     const placed: Array<{ x: number; y: number; w: number }> = [];
     labels.sort((a, b) => Number(b.hot) - Number(a.hot) || b.node.degree - a.node.degree);
     const free = (x: number, y: number, w: number) =>
-      placed.every((p) => !(x < p.x + p.w + 7 && x + w + 7 > p.x && Math.abs(y - p.y) < 13));
+      placed.every((p) => !(x < p.x + p.w + 7 && x + w + 7 > p.x && Math.abs(y - p.y) < 15));
     for (const label of labels) {
       const sx = (label.x - cam.x) * cam.s + o.x;
       const sy = (label.y - cam.y) * cam.s + o.y;
@@ -432,7 +444,7 @@ function createEngine(
       placed.push({ x, y: sy, w });
       ctx.globalAlpha = 0.86;
       ctx.fillStyle = C.node;
-      ctx.fillRect(x - 3, sy - 6.5, w + 6, 13);
+      ctx.fillRect(x - 3, sy - 7.5, w + 6, 15);
       ctx.globalAlpha = blast && !label.hot ? 0.42 : 1;
       ctx.fillStyle = label.hot ? C.hot : C.label;
       ctx.fillText(label.node.label, x, sy);
@@ -478,6 +490,7 @@ function createEngine(
       window.removeEventListener("scroll", onScroll);
       canvas.removeEventListener("mousemove", onMove);
       canvas.removeEventListener("mouseleave", onLeave);
+      canvas.removeEventListener("click", onClick);
     },
   };
 }
