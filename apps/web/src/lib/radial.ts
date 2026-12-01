@@ -64,8 +64,16 @@ export const RADIAL_LABELS = 8;
 /** Nodes drawn. Beyond this the picture stops being readable; the count shown is always the FULL
  *  one, so "31 modules" never becomes "31 modules, some of which we drew". */
 export const RADIAL_MAX_NODES = 64;
+/** At most this many of a focused module's direct neighbours are swapped in beside it. */
+export const RADIAL_FOCUS_NEIGHBOURS = 24;
 
-export function radialLayout(model: GraphModel, size = 560): RadialLayout {
+/**
+ * `focus` (the selected module) is always drawn, with up to RADIAL_FOCUS_NEIGHBOURS of its direct
+ * neighbours, in place of the lowest-ranked nodes. On a repository larger than the cap (Kubernetes:
+ * 26,558 files) that is what makes ANY module reachable in the picture: find it in the list, and the
+ * graph shows it in its neighbourhood. Without a focus, or when everything fits, nothing changes.
+ */
+export function radialLayout(model: GraphModel, size = 560, focus: string | null = null): RadialLayout {
   const centre = size / 2;
   const maxRadius = centre * 0.86;
 
@@ -85,7 +93,7 @@ export function radialLayout(model: GraphModel, size = 560): RadialLayout {
   const ranked = [...model.nodes].sort(
     (a, b) => (fanIn.get(b.id) ?? 0) - (fanIn.get(a.id) ?? 0) || a.id.localeCompare(b.id),
   );
-  const drawn = ranked.slice(0, RADIAL_MAX_NODES);
+  const drawn = pickDrawn(ranked, model, focus);
 
   // Ring by RANK. Rank rather than raw fan-in because one hub with 200 importers would otherwise put
   // every other module on the rim and the rings would encode nothing. Ring k takes a share
@@ -217,4 +225,25 @@ const EDGE_KEY_SEPARATOR = String.fromCharCode(0);
 
 export function edgeKey(from: string, to: string): string {
   return `${from}${EDGE_KEY_SEPARATOR}${to}`;
+}
+
+/** The top of the ranking, with the focus and its neighbours swapped in when they are not already. */
+function pickDrawn(ranked: GraphModelNode[], model: GraphModel, focus: string | null): GraphModelNode[] {
+  const top = ranked.slice(0, RADIAL_MAX_NODES);
+  if (!focus || ranked.length <= RADIAL_MAX_NODES) return top;
+  const topIds = new Set(top.map((node) => node.id));
+  const neighbours = new Set<string>();
+  for (const link of model.links) {
+    if (link.source === focus) neighbours.add(link.target);
+    if (link.target === focus) neighbours.add(link.source);
+  }
+  const focusNode = ranked.find((node) => node.id === focus);
+  if (!focusNode) return top;
+  const extra = [
+    ...(topIds.has(focus) ? [] : [focusNode]),
+    ...ranked.filter((node) => neighbours.has(node.id) && !topIds.has(node.id) && node.id !== focus),
+  ].slice(0, RADIAL_FOCUS_NEIGHBOURS + 1);
+  if (extra.length === 0) return top;
+  const rank = new Map(ranked.map((node, index) => [node.id, index]));
+  return [...top.slice(0, RADIAL_MAX_NODES - extra.length), ...extra].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
 }

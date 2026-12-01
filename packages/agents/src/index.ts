@@ -8,6 +8,7 @@
 export type {
   AgentAction,
   AgentAnswer,
+  AgentStreamEvent,
   AgentStopReason,
   AgentTool,
   AgentTrace,
@@ -32,6 +33,7 @@ export {
 } from "./orchestrator/domainLanes.js";
 
 export { askAgent, entitiesFrom, type AskAgentDeps } from "./askAgent.js";
+export { createAnswerScanner, createTurnStreamer } from "./answerStream.js";
 export { extractJsonObject, parseAgentAction } from "./parseAction.js";
 
 // Task 3: context-budget hygiene — per-step tool curation + per-pillar token metering.

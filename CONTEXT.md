@@ -22,6 +22,7 @@ to real files and lines. The owner's aims: a resume project that shows **measure
 | `packages/*` | parsers (tree-sitter), graph, retrieval (pgvector/text stores), agents, config, shared-types, eval, … |
 | `scripts/prewarm-demos.mjs` | Re-analyses the four demos against a deployed API (spends a few tenths of a cent). |
 | `scripts/graph-accuracy.mjs`, `scripts/accuracy/*` | Accuracy checks vs each toolchain (`DESIGN.md` §3.3). |
+| `scripts/web-perf.mjs`, `docs/perf/` | Website performance, measured in Chrome over DevTools (phone/laptop profiles); method, caveats and tables in `docs/perf/README.md`. |
 | `render.free.yaml` | Mirrors the live Render setup (the services were created in the dashboard, so editing this file does **not** change them). |
 | `DESIGN.md` | §1 architecture, §3.3 accuracy checks, §3.5 deploy runbook, §3.6 env vars, §7 roadmap/status. |
 
@@ -93,3 +94,5 @@ secrets in chat or commits; commit or push only when asked; explain things to th
 - The per-IP daily caps apply to our own testing too (5 AI analyses/day).
 - Headless Chrome will not render narrower than ~500 px and fast-forwards timers with `--virtual-time-budget`; for real checks drive it over the DevTools protocol on a real clock.
 - Postgres `text` rejects NUL bytes: binary files must never reach the Q&A index (fixed 2026-12-01).
+- The live API's latency varies a lot (the same cached demo: 0.94–5.75 s on 2026-12-01), so compare frontend versions with `dataToMapMs`, not `tapToMapMs`. The local `vite preview` is HTTP/1.1 with the API proxied onto the same origin: wait for network idle before timing a tap.
+- The workbench opens a CLI `result.json` locally ("open result.json"); that is how to look at a repository above the hosted 3,000-file cap (Kubernetes: 26,727 modules).

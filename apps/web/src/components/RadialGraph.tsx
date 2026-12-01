@@ -38,7 +38,7 @@ export interface RadialGraphProps {
 }
 
 export function RadialGraph({ model, selectedId, onSelect, readout, caption, assembled = true }: RadialGraphProps) {
-  const layout = useMemo(() => radialLayout(model), [model]);
+  const layout = useMemo(() => radialLayout(model, undefined, selectedId ?? null), [model, selectedId]);
   const focus = useMemo(() => radialFocus(model, selectedId), [model, selectedId]);
   const hueOf = useMemo(() => {
     const tally = new Map<string, number>();

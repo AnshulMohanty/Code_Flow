@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DAILY_LIMIT_ANALYZE_COPY, DAILY_LIMIT_ASK_COPY } from "./aiMode";
 import {
   askRepo,
+  askRepoStream,
+  canStreamAnswers,
   createAnalysisJob,
   getJob,
   getPreview,
@@ -11,6 +13,7 @@ import {
   normalizeApiError,
   streamJobEvents,
   type ApiJobProgress,
+  type AskCitation,
   type AskResponse,
 } from "./apiClient";
 
@@ -66,6 +69,10 @@ export interface AnalysisState {
   partial?: boolean;
   /** True while a request is held until a sleeping server answers its wake-up call. */
   waitingForServer?: boolean;
+  /** The result came from a CLI result.json opened in this browser, not from this server. */
+  local?: boolean;
+  /** True while that file is being read and parsed. */
+  readingFile?: boolean;
   /** The `withAi` this run was requested with (undefined = not sent). Lets a resolving view say
    *  "map only — not requested" instead of "not configured" before the result arrives. */
   requestedWithAi?: boolean;
@@ -91,6 +98,18 @@ export interface AskState {
   answer: AskResponse | null;
   busy: boolean;
   error: string | null;
+  /**
+   * The answer AS IT ARRIVES (2026-12-01): the agent's steps, the prose so far and the citations
+   * that have resolved. Present only while `busy` on a server that streams; the final `answer`
+   * replaces it. Optional so a state without it means "nothing streamed".
+   */
+  stream?: AskStream | null;
+}
+
+export interface AskStream {
+  steps: string[];
+  draft: string;
+  citations: AskCitation[];
 }
 
 /** Narrows the 202 "still pending" body away from a real result. */
@@ -117,6 +136,8 @@ export function useAnalysis() {
   const pollRef = useRef<number | null>(null);
   const activeJobRef = useRef<string | null>(null);
   const settledRef = useRef(false);
+  /** The file read in flight; a newer read, run or reset makes an older one's answer stale. */
+  const fileTokenRef = useRef<object | null>(null);
 
   const teardown = useCallback(() => {
     if (pollRef.current !== null) {
@@ -226,6 +247,7 @@ export function useAnalysis() {
     (input: { owner: string; repo: string }) => {
       teardown();
       activeJobRef.current = null;
+      fileTokenRef.current = null;
       settledRef.current = false;
       setState({ ...IDLE, phase: "starting", target: `${input.owner}/${input.repo}`, events: new Map(), waitingForServer: true });
       setAsk({ question: null, answer: null, busy: false, error: null });
@@ -236,6 +258,7 @@ export function useAnalysis() {
   const analyze = useCallback(
     async (input: { owner: string; repo: string }, options: AnalyzeOptions = {}) => {
       teardown();
+      fileTokenRef.current = null;
       settledRef.current = false;
       const target = `${input.owner}/${input.repo}`;
       setState({
@@ -303,6 +326,40 @@ export function useAnalysis() {
     [finalize, loadPreview, startPolling, teardown],
   );
 
+  /**
+   * Open a CLI `result.json` — read and parsed in this browser (a worker), never uploaded. There is
+   * no job and no server-side index, so the views work and Ask explains why it cannot.
+   */
+  const openLocalFile = useCallback(
+    async (file: File) => {
+      teardown();
+      activeJobRef.current = null;
+      settledRef.current = true;
+      const token = {};
+      fileTokenRef.current = token;
+      setState({ ...IDLE, phase: "starting", target: file.name, events: new Map(), local: true, readingFile: true });
+      setAsk({ question: null, answer: null, busy: false, error: null });
+      try {
+        // Loaded on demand: only someone opening a file needs the reader (and its worker).
+        const { openResultFile } = await import("./openResultFile");
+        const result = await openResultFile(file);
+        if (fileTokenRef.current !== token) return;
+        setState({ ...IDLE, phase: "ready", target: file.name, events: new Map(), result, local: true });
+      } catch (error) {
+        if (fileTokenRef.current !== token) return;
+        setState({
+          ...IDLE,
+          phase: "failed",
+          target: file.name,
+          events: new Map(),
+          local: true,
+          error: error instanceof Error ? error.message : "Could not read that file.",
+        });
+      }
+    },
+    [teardown],
+  );
+
   const reset = useCallback(() => {
     teardown();
     activeJobRef.current = null;
@@ -311,25 +368,83 @@ export function useAnalysis() {
     setAsk({ question: null, answer: null, busy: false, error: null });
   }, [teardown]);
 
+  // STREAMED ANSWERS ARE COMMITTED ONCE PER FRAME. Pieces arrive many times a second; rendering
+  // each one would re-render the workbench for every token. They collect in `live` and one
+  // requestAnimationFrame callback commits whatever arrived since the last paint.
+  const askSeqRef = useRef(0);
+  const cancelFrameRef = useRef<(() => void) | null>(null);
+  const stopFrame = () => {
+    cancelFrameRef.current?.();
+    cancelFrameRef.current = null;
+  };
+  useEffect(() => () => cancelFrameRef.current?.(), []);
+
   const askQuestion = useCallback(
     async (question: string) => {
       const jobId = state.jobId;
       if (!jobId) return;
-      setAsk({ question, answer: null, busy: true, error: null });
+      // A newer question supersedes an older one still answering: its late result is ignored.
+      const seq = ++askSeqRef.current;
+      stopFrame();
+      setAsk({ question, answer: null, busy: true, error: null, stream: null });
+
+      const live: AskStream = { steps: [], draft: "", citations: [] };
+      const commit = () => {
+        cancelFrameRef.current = null;
+        if (askSeqRef.current !== seq) return;
+        const snapshot: AskStream = { steps: [...live.steps], draft: live.draft, citations: [...live.citations] };
+        setAsk((current) => (current.busy ? { ...current, stream: snapshot } : current));
+      };
+      const schedule = () => {
+        if (cancelFrameRef.current) return;
+        if (typeof requestAnimationFrame === "function") {
+          const id = requestAnimationFrame(commit);
+          cancelFrameRef.current = () => cancelAnimationFrame(id);
+        } else {
+          const id = window.setTimeout(commit, 16);
+          cancelFrameRef.current = () => window.clearTimeout(id);
+        }
+      };
+
       try {
-        const answer = await askRepo(jobId, question);
-        setAsk({ question, answer, busy: false, error: null });
+        const answer = canStreamAnswers()
+          ? await askRepoStream(jobId, question, {
+              onStep: (step) => {
+                live.steps.push(step.summary);
+                schedule();
+              },
+              onDelta: (text) => {
+                live.draft += text;
+                schedule();
+              },
+              onCitation: (citation: AskCitation) => {
+                live.citations.push(citation);
+                schedule();
+              },
+              onReset: () => {
+                live.draft = "";
+                live.citations = [];
+                schedule();
+              },
+            })
+          : await askRepo(jobId, question);
+        if (askSeqRef.current !== seq) return;
+        stopFrame();
+        setAsk({ question, answer, busy: false, error: null, stream: null });
       } catch (error) {
+        if (askSeqRef.current !== seq) return;
+        stopFrame();
         setAsk({
           question,
           answer: null,
           busy: false,
           error: isDailyLimitError(error) ? DAILY_LIMIT_ASK_COPY : normalizeApiError(error),
+          stream: null,
         });
       }
     },
     [state.jobId],
   );
 
-  return { state, ask, analyze, askQuestion, reset, queue };
+  return { state, ask, analyze, askQuestion, reset, queue, openLocalFile };
 }

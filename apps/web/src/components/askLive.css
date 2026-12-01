@@ -1,0 +1,52 @@
+/* The answer AS IT ARRIVES (AskBlock while busy): the agent's steps, the prose so far, and the
+   citations that have resolved. Colours inherit, so it reads on both the paper site and the dark
+   workbench. */
+
+.ask-live {
+  margin-top: 14px;
+}
+
+.ask-steps {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  opacity: 0.62;
+}
+
+.ask-steps li::before {
+  content: "↳ ";
+  opacity: 0.7;
+}
+
+.ask-draft {
+  white-space: pre-wrap;
+}
+
+.ask-caret {
+  display: inline-block;
+  width: 0.5ch;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  opacity: 0.7;
+  animation: ask-caret-blink 1s steps(1) infinite;
+}
+
+@keyframes ask-caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-caret {
+    animation: none;
+  }
+}

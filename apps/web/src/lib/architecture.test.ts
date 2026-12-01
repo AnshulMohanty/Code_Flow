@@ -6,6 +6,7 @@ import {
   buildAdjacency,
   classifyEdge,
   classifyEdges,
+  downstreamCount,
   hopTieredDependents,
   isEntryProbable,
   moveImpact,
@@ -378,3 +379,28 @@ describe("determinism", () => {
     expect(JSON.stringify(once.edges)).toBe(JSON.stringify(twice.edges));
   });
 });
+
+describe("downstreamCount — the total without building the tiers", () => {
+  it("equals hopTieredDependents(...).total for every module, cycles and diamonds included", () => {
+    const graph = model(["a", "b", "c", "d", "e", "f"], [
+      ["b", "a"],
+      ["c", "a"],
+      ["d", "b"],
+      ["d", "c"],
+      ["e", "d"],
+      ["a", "e"],
+      ["f", "f"],
+    ]);
+    // Fresh adjacency per question so neither cache answers for the other.
+    for (const id of ["a", "b", "c", "d", "e", "f"]) {
+      expect(downstreamCount(buildAdjacency(graph), id)).toBe(hopTieredDependents(buildAdjacency(graph), id).total);
+    }
+  });
+
+  it("answers repeat questions from its cache with the same result", () => {
+    const adjacency = buildAdjacency(model(["a", "b"], [["b", "a"]]));
+    expect(hopTieredDependents(adjacency, "a")).toBe(hopTieredDependents(adjacency, "a"));
+    expect(downstreamCount(adjacency, "a")).toBe(1);
+  });
+});
+

@@ -9,6 +9,7 @@ import type {
   ProgressEvent,
   RunMode,
 } from "@codeflow/shared-types";
+import { createSseFrameParser } from "./sseFrames";
 
 // API base URL resolution, in priority order:
 //   1. window.__CODEFLOW_CONFIG__.apiBaseUrl — RUNTIME-injected by the web container's entrypoint
@@ -168,6 +169,110 @@ export function askRepo(jobId: string, question: string): Promise<AskResponse> {
   });
 }
 
+/** What a streamed answer reports before its final answer arrives. */
+export interface AskStreamHandlers {
+  /** One agent step, e.g. `search_code "auth" → 6 chunks`. */
+  onStep?(step: { tool: string; summary: string }): void;
+  /** A piece of the answer's prose. */
+  onDelta?(text: string): void;
+  /** A cited range that resolved against what the agent retrieved. */
+  onCitation?(citation: AskCitation): void;
+  /** The streamed text so far was not the answer (that reply is being retried) — clear it. */
+  onReset?(): void;
+}
+
+/** True when this browser can read a `fetch` body as it arrives. */
+export function canStreamAnswers(): boolean {
+  return (
+    typeof ReadableStream !== "undefined" &&
+    typeof TextDecoder !== "undefined" &&
+    typeof Response !== "undefined" &&
+    "body" in Response.prototype
+  );
+}
+
+/**
+ * Ask, and watch the answer arrive (2026-12-01). The server streams the agent's steps, the answer's
+ * prose and each resolved citation, then the `final` answer — which is what this resolves with, and
+ * which is byte-for-byte the body `askRepo` would have returned. So a caller that only awaits the
+ * result gets exactly today's behaviour.
+ *
+ * A JSON response — an older server, or any refusal before the stream opens (400, 404, the 429
+ * daily limit) — is handled exactly like `askRepo`, so `isDailyLimitError` keeps working.
+ */
+export async function askRepoStream(
+  jobId: string,
+  question: string,
+  handlers: AskStreamHandlers,
+  signal?: AbortSignal,
+): Promise<AskResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/result/${encodeURIComponent(jobId)}/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({ question }),
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new ApiClientError(UNREACHABLE_COPY, { cause: error });
+  }
+
+  const type = response.headers.get("content-type") ?? "";
+  if (!type.includes("text/event-stream") || !response.body) {
+    return readJsonResponse<AskResponse>(response);
+  }
+
+  let final: AskResponse | null = null;
+  let failure: ApiClientError | null = null;
+  const parser = createSseFrameParser(({ event, data }) => {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(data);
+    } catch {
+      return;
+    }
+    switch (event) {
+      case "step":
+        handlers.onStep?.(payload as { tool: string; summary: string });
+        return;
+      case "delta":
+        handlers.onDelta?.((payload as { text: string }).text);
+        return;
+      case "citation":
+        handlers.onCitation?.(payload as AskCitation);
+        return;
+      case "reset":
+        handlers.onReset?.();
+        return;
+      case "final":
+        final = payload as AskResponse;
+        return;
+      case "error":
+        failure = new ApiClientError(
+          isApiErrorPayload(payload) ? payload.error.message : "The answer failed. Please try again.",
+          { status: 500, payload },
+        );
+        return;
+    }
+  });
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value) parser.push(decoder.decode(value, { stream: true }));
+  }
+  parser.push(decoder.decode());
+  parser.end();
+
+  if (failure) throw failure;
+  if (!final) throw new ApiClientError("The answer stream ended before the answer arrived. Please try again.");
+  return final;
+}
+
 export function streamJobEvents(jobId: string, handlers: JobEventHandlers): EventSource | null {
   if (typeof EventSource === "undefined") {
     return null;
@@ -222,7 +327,11 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (error) {
     throw new ApiClientError(UNREACHABLE_COPY, { cause: error });
   }
+  return readJsonResponse<T>(response);
+}
 
+/** A JSON response, or an ApiClientError carrying the API's status and error envelope. */
+async function readJsonResponse<T>(response: Response): Promise<T> {
   const data = (await response.json().catch(() => null)) as T | ApiErrorPayload | null;
   if (!response.ok && response.status !== 202) {
     const message = isApiErrorPayload(data)

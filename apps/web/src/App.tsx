@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Cursor } from "./components/Cursor";
 import { Toast } from "./components/Toast";
 import { aiAvailability, effectiveChoice, modeBadge, withAiFor, type AiChoice } from "./lib/aiMode";
 import { MarketingSite } from "./site/MarketingSite";
-import { Workbench } from "./workbench/Workbench";
 import { useAnalysis } from "./lib/useAnalysis";
 import { useMeta } from "./lib/useMeta";
 import { useDemoSnapshot } from "./lib/useDemoSnapshot";
@@ -50,12 +49,54 @@ import { parseRunHash, pinnedCommit, runHash, type RepoInput, type RunHow, type 
 
 type Surface = "site" | "workbench";
 
+/**
+ * THE WORKBENCH IS ITS OWN BUNDLE (2026-12-01). Every landing-page visitor used to download all four
+ * workbench tabs in the entry file, and the measured first paint on a throttled phone waited on that
+ * file. It is fetched once, the first time anything asks: when the landing page goes idle, when a
+ * visitor points at a way in, or when they arrive on it — so a demo click almost never waits for it.
+ */
+const loadWorkbench = (() => {
+  let pending: Promise<typeof import("./workbench/Workbench")> | null = null;
+  return () => (pending ??= import("./workbench/Workbench"));
+})();
+const Workbench = lazy(() => loadWorkbench().then((module) => ({ default: module.Workbench })));
+
+/** Fetch the workbench bundle when the main thread is idle (or after a short delay without the API). */
+function usePrefetchWorkbench() {
+  useEffect(() => {
+    const idle = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    if (idle) {
+      idle(() => void loadWorkbench(), { timeout: 4_000 });
+      return;
+    }
+    const timer = window.setTimeout(() => void loadWorkbench(), 2_500);
+    return () => window.clearTimeout(timer);
+  }, []);
+}
+
+/** Shown for the moment the workbench bundle is still arriving — the same dark frame it opens into. */
+function WorkbenchLoading() {
+  return (
+    <div className="wb dark" aria-busy="true">
+      <header className="wb-bar">
+        <span className="nav-brand-mark" aria-hidden="true">
+          ⌗
+        </span>
+        <strong style={{ fontFamily: "var(--display)", letterSpacing: "-0.03em" }}>CodeFlow</strong>
+        <span className="wb-repo">opening the workbench…</span>
+      </header>
+    </div>
+  );
+}
+
 export function App() {
   const wake = useWake();
   const meta = useMeta(wake.status);
   // Lazily fetched as its own chunk, so it costs the entry bundle nothing — see useDemoSnapshot.
   const demo = useDemoSnapshot();
-  const { state, ask, analyze, askQuestion, queue } = useAnalysis();
+  const { state, ask, analyze, askQuestion, queue, openLocalFile } = useAnalysis();
+  usePrefetchWorkbench();
   const [surface, setSurface] = useState<Surface>(() => readSurface());
   // A run asked for before the server could take it (asleep, or meta not read yet for pinning).
   const [pending, setPending] = useState<{ input: RepoInput; how: RunHow; shared?: SharedRun } | null>(() => {
@@ -107,7 +148,8 @@ export function App() {
   // The address bar follows the run on screen, so copying it shares exactly this analysis.
   const lastHash = useRef<string | null>(null);
   useEffect(() => {
-    if (surface !== "workbench" || state.phase !== "ready" || !state.result) return;
+    // A file opened locally has no server-side run to link to.
+    if (surface !== "workbench" || state.phase !== "ready" || !state.result || state.local) return;
     const repository = state.result.repository;
     const owner = repository.owner;
     const repo = repository.name;
@@ -116,7 +158,7 @@ export function App() {
     if (hash === lastHash.current || window.location.hash === hash) return;
     lastHash.current = hash;
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${hash}`);
-  }, [surface, state.phase, state.result]);
+  }, [surface, state.phase, state.result, state.local]);
 
   // Keep the hash and the surface in step, in both directions, so Back works.
   useEffect(() => {
@@ -132,6 +174,7 @@ export function App() {
   }, []);
 
   const go = useCallback((next: Surface) => {
+    if (next === "workbench") void loadWorkbench();
     setSurface(next);
     // `replaceState` for the site, `pushState` for the workbench: entering a tool is a navigation a
     // user expects Back to undo; returning to the marketing page is not a separate destination.
@@ -156,17 +199,20 @@ export function App() {
     return (
       <>
         <Cursor active={false} />
+        <Suspense fallback={<WorkbenchLoading />}>
         <Workbench
           meta={meta}
           wake={wake}
           analysis={state}
           ask={ask}
           onAnalyze={runAnalysis}
+          onOpenFile={(file) => void openLocalFile(file)}
           onAsk={(question) => void askQuestion(question)}
           onExit={() => go("site")}
           mode={mode}
           modeBadge={badge}
         />
+        </Suspense>
         <Toast />
       </>
     );

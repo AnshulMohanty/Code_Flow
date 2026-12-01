@@ -5,6 +5,7 @@
 import type { TokenUsage } from "@codeflow/shared-types";
 import { estimatedUsage, measuredUsage, usageNumber } from "../util/tokens.js";
 import { ProviderHttpError } from "../util/providerError.js";
+import { createSseDataDecoder } from "./sseLines.js";
 
 export interface LlmCompletionRequest {
   /** Optional system prompt. */
@@ -35,6 +36,13 @@ export interface LlmCompletionRequest {
    * before delegating.
    */
   routing?: RoutingHint;
+  /**
+   * STREAMING (2026-12-01). When set, a provider that supports it streams the completion and calls
+   * this with each piece of text as it arrives; the RESULT is unchanged (the full text, measured
+   * usage). The Q&A agent uses it so a visitor watches the answer being written instead of a blank
+   * box. A provider without streaming support ignores it and returns the same result as always.
+   */
+  onTextDelta?: (delta: string) => void;
 }
 
 /** The kind of work a completion is doing. Named after the CALL SITE, not after a model capability,
@@ -328,6 +336,7 @@ export function createOpenAiClient(options: OpenAiClientOptions): LlmClient {
     model,
     async complete(request: LlmCompletionRequest): Promise<LlmCompletionResult> {
       const system = [request.cachePrefix, request.system].filter((value): value is string => Boolean(value));
+      const streaming = typeof request.onTextDelta === "function";
       const response = await fetch(`${baseUrl}/v1/chat/completions`, {
         method: "POST",
         headers: {
@@ -344,12 +353,19 @@ export function createOpenAiClient(options: OpenAiClientOptions): LlmClient {
           temperature: request.temperature ?? 0,
           max_completion_tokens: request.maxTokens ?? defaultMaxTokens,
           response_format: { type: "json_object" },
+          // `include_usage` adds one last chunk with the real token counts. Without it a streamed
+          // call reports NO usage and the daily budget would only ever see an estimate.
+          ...(streaming ? { stream: true, stream_options: { include_usage: true } } : {}),
         }),
       });
 
       if (!response.ok) {
         const detail = await response.text().catch(() => "");
         throw new ProviderHttpError("OpenAI", response.status, detail);
+      }
+
+      if (streaming && response.body) {
+        return readOpenAiStream(response.body, request);
       }
 
       const json = (await response.json()) as {
@@ -382,4 +398,73 @@ export function createOpenAiClient(options: OpenAiClientOptions): LlmClient {
       return { text, usage };
     },
   };
+}
+
+interface OpenAiStreamChunk {
+  choices?: Array<{ delta?: { content?: string | null } }>;
+  usage?: {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    prompt_tokens_details?: { cached_tokens?: unknown };
+  } | null;
+}
+
+/**
+ * Read a streamed chat completion: forward each content delta, keep the full text, and take the
+ * usage from the final `include_usage` chunk. The result has the same shape as the non-streaming
+ * call's, so nothing downstream can tell which path ran. No usage chunk (a compatible endpoint that
+ * ignores `stream_options`) falls back to the same ESTIMATE rule as a missing counter.
+ */
+export async function readOpenAiStream(
+  body: ReadableStream<Uint8Array>,
+  request: Pick<LlmCompletionRequest, "onTextDelta" | "cachePrefix" | "system" | "prompt">,
+): Promise<LlmCompletionResult> {
+  let text = "";
+  let usageChunk: OpenAiStreamChunk["usage"] = null;
+  let finished = false;
+  const sse = createSseDataDecoder((data) => {
+    if (finished) return;
+    if (data === "[DONE]") {
+      finished = true;
+      return;
+    }
+    let chunk: OpenAiStreamChunk;
+    try {
+      chunk = JSON.parse(data) as OpenAiStreamChunk;
+    } catch {
+      return; // A malformed frame is skipped; the caller still validates the full text.
+    }
+    if (chunk.usage) usageChunk = chunk.usage;
+    for (const choice of chunk.choices ?? []) {
+      const delta = choice.delta?.content;
+      if (typeof delta === "string" && delta.length > 0) {
+        text += delta;
+        try {
+          request.onTextDelta?.(delta);
+        } catch {
+          // A listener that throws must not break the completion being paid for.
+        }
+      }
+    }
+  });
+
+  const reader = body.getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value) sse.push(value);
+  }
+  sse.end();
+
+  if (!text) {
+    throw new Error("OpenAI API returned no text content.");
+  }
+  const reported = usageChunk as OpenAiStreamChunk["usage"];
+  const inputTokens = usageNumber(reported?.prompt_tokens);
+  const outputTokens = usageNumber(reported?.completion_tokens);
+  const usage =
+    inputTokens !== undefined
+      ? measuredUsage(inputTokens, outputTokens ?? 0, { read: usageNumber(reported?.prompt_tokens_details?.cached_tokens) })
+      : estimatedUsage(`${request.cachePrefix ?? ""}${request.system ?? ""}\n${request.prompt}`, text);
+  return { text, usage };
 }

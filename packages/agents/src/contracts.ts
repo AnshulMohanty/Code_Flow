@@ -200,3 +200,21 @@ export interface AgentAnswer {
   citedFiles?: string[];
   trace: AgentTrace;
 }
+
+/**
+ * What a STREAMING ask reports while it works (2026-12-01), in order:
+ *   `step`     after each tool call — a short line, never chunk text;
+ *   `delta`    a piece of the final answer's prose, as the model writes it;
+ *   `citation` a cited chunk that resolved against this session's evidence (the same rule and the
+ *              same dedupe as the final grounding, so a fabricated id never becomes a chip);
+ *   `reset`    the text streamed so far was NOT the answer after all (an unparseable reply that is
+ *              being retried) — clear it;
+ *   `final`    the grounded answer, identical to what a non-streaming ask returns. It is the
+ *              authority: a client replaces whatever it streamed with this.
+ */
+export type AgentStreamEvent =
+  | { type: "step"; tool: string; summary: string }
+  | { type: "delta"; text: string }
+  | { type: "citation"; citation: RagAnswerCitation }
+  | { type: "reset" }
+  | { type: "final"; answer: AgentAnswer };

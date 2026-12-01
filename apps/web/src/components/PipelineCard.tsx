@@ -8,6 +8,8 @@ import { count, formatMs, NOT_MEASURED, type PipelineRow, type PipelineRowStatus
 import { moduleLabel } from "../lib/citation";
 import { prefersReducedMotion, useTypewriter } from "../lib/motion";
 import { ragCoverageNote } from "../lib/aiMode";
+import type { AskStream } from "../lib/useAnalysis";
+import "./askLive.css";
 
 /**
  * THE DARK WORKBENCH CARD — the design's centrepiece, embedded in the light page.
@@ -250,6 +252,8 @@ export interface AskBlockProps {
   disabledReason: string | null;
   onAsk(question: string): void;
   result: AnalysisResult;
+  /** The answer as it arrives (steps, prose, resolved citations), shown while `busy`. */
+  stream?: AskStream | null;
 }
 
 export function AskBlock({
@@ -260,6 +264,7 @@ export function AskBlock({
   disabledReason,
   onAsk,
   result,
+  stream,
 }: AskBlockProps) {
   const rail = useContext(RailContext);
   return (
@@ -291,6 +296,8 @@ export function AskBlock({
 
       {disabledReason ? (
         <SpokenText className="ask-body" refused text={disabledReason} />
+      ) : busy && stream ? (
+        <AskLive stream={stream} result={result} />
       ) : answer ? (
         <>
           <SpokenText className="ask-body" refused={!answer.answered} text={answer.text} />
@@ -326,6 +333,51 @@ export function AskBlock({
         />
       )}
     </section>
+  );
+}
+
+/**
+ * THE ANSWER AS IT ARRIVES. Steps as short mono lines, the prose with a caret, and a chip for each
+ * citation the server has already resolved against what the agent retrieved. It is a draft: the
+ * final answer (and its verdict — answered or refused) replaces it when it lands.
+ *
+ * `aria-busy` and no live region on the prose: a screen reader announcing every token would be
+ * noise, and the final answer is announced whole when it replaces this.
+ */
+function AskLive({ stream, result }: { stream: AskStream; result: AnalysisResult }) {
+  return (
+    <div className="ask-live" aria-busy="true" data-streaming="true">
+      {stream.steps.length > 0 ? (
+        <ol className="ask-steps" aria-label="What the agent has done so far">
+          {stream.steps.map((step, index) => (
+            <li key={`${index}:${step}`}>{step}</li>
+          ))}
+        </ol>
+      ) : null}
+      {stream.draft ? (
+        <p className="ask-body ask-draft">
+          {stream.draft}
+          <span className="ask-caret" aria-hidden="true" />
+        </p>
+      ) : null}
+      {stream.citations.length > 0 ? (
+        <div className="cited">
+          <span className="cited-label" aria-hidden="true">
+            ⌗ cited
+          </span>
+          {stream.citations.map((citation) => (
+            <CitationChip
+              key={`${citation.fileId}:${citation.startLine}`}
+              fileId={citation.fileId}
+              startLine={citation.startLine}
+              endLine={citation.endLine}
+              repository={result.repository}
+              commitSha={result.commitSha ?? null}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

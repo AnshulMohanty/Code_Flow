@@ -171,6 +171,7 @@ overflow collection; `nodes` never move (`apps/api/src/services/analysisOverflow
 | Date | Change |
 |---|---|
 | 2026-11-16 | Import resolver rewritten and scored against tsc (0% → 100% of Zod's `.js`→`.ts` imports). Docker worker fixed (it exited on boot; jobs stayed queued). Load-time-only cycles. Tests parsed. Entry points filled. `verify`, `impact`, `verify_citations`, GitHub Action. (PR #4) |
+| 2026-12-01 | Frontend pass, measured: `scripts/web-perf.mjs` + `docs/perf/`; self-hosted fonts and a fixed status slot (CLS 0.302 → 0.001); lazy workbench chunk; "open result.json" (worker); virtualized searchable module lists; radial focus; single-pass cached dependents; tab transitions; streamed Q&A answers over SSE (`step`/`delta`/`citation`/`reset`/`final`). No deterministic output change. |
 | 2026-12-01 | Pre-queue cache answer (`git ls-remote`), `?view=web`, map preview while AI runs, parallel embedding batches with backoff, binary files kept out of the Q&A index (psf/requests), run links, held clicks while waking, StrictMode wake fix, snapshot trim. No deterministic output change (`ANALYZER_VERSION` stays 1.4.0); the RAG chunk-plan cache key moved to v3. |
 | 2026-11-16 | Go (scored vs `go list`), Java (scored vs javac), C/C++ (scored vs clang), tracked files never dropped by `.gitignore`, lazy grammars, two-pass connect, bundle skipping, NUL handling. Symlink containment in both file readers; `TRUST_PROXY_HOPS`. TypeScript 6: `baseUrl` removed, every tsconfig `paths` made config-relative. Upstream `legacy/`, `card/` and their tests removed; the old docs folded into this file. Dead clone-time discovery code (and its no-op `CODEFLOW_MAX_FILES`) removed. `ANALYZER_VERSION` 1.2.0. |
 
@@ -187,6 +188,10 @@ overflow collection; `nodes` never move (`apps/api/src/services/analysisOverflow
   so build serially (`pnpm -r --workspace-concurrency=1 build`): in parallel two prebuilds can rewrite the
   same package's `.d.ts` while a third reads it (seen once: implicit-`any` errors in parser tests).
 - After an interrupted build, `rm -rf dist` and rebuild before trusting a failure.
+- Website performance: build `apps/web` (`VITE_API_BASE_URL=http://localhost:4173 npx vite build`), serve
+  it (`CODEFLOW_PROXY_TARGET=<api> npx vite preview --port 4173`), then
+  `node scripts/web-perf.mjs --url http://localhost:4173 --profile mobile|laptop --runs 3 --scenario landing,demo[,local --result-file r.json] --out docs/perf/<date>-<what>.json`
+  (Node ≥ 22, Chrome). `docs/perf/README.md` has the method, its caveats and the measured tables.
 
 ### 3.2 CI gates (`.github/workflows/`)
 
@@ -443,6 +448,28 @@ with Map + AI): map on screen 3.7 s after submit, final result 20.1 s; Q&A index
 PNG that broke it live was skipped); at most 3 embedding requests in flight; the preview deleted at the
 end; a repeat request with no commit answered from the cache in 0.03 s; `?view=web` 286 KB → 110 KB.
 Live numbers for the preview and parallel embedding come after the deploy (WORKPENDING).
+
+**Frontend pass (2026-12-01, measured; `docs/perf/README.md` has the tables and method).** Baseline
+first with `scripts/web-perf.mjs` (phone: 4× CPU, Lighthouse's mobile network values). Landing:
+layout shift 0.302 → 0.001 (the "waking" line vanishing and late web fonts re-wrapping the status line,
+both in a bottom-aligned hero); fonts self-hosted, Latin, Bricolage at its one used weight (147 → 111
+KB), preloaded only at ≥ 900 px because preloading on the phone delayed first paint 1.78 → 2.36 s;
+`font-display: optional`. The workbench is a lazy chunk (entry 86.05 → 74.90 KB gzip; first paint did
+not move on the phone profile — it waits on round trips more than bytes). The demo snapshot was already
+trimmed and `JSON.parse`d (07519ce); its parse blocks ≤ 52 ms on the phone profile, so no worker. Big
+repos: "open result.json" in the workbench (a CLI result, parsed and slimmed in a worker, never
+uploaded); every module listed, searchable and virtualized (Kubernetes, 26,727 modules: 892 page
+elements against 107,684 unvirtualized, typing INP 16 ms against 1,488 ms on the phone CPU); the radial
+always draws the selected module with its neighbours; `hopTieredDependents` single-pass + cached and a
+count-only walk (laptop load freeze 553 → 253 ms); tab switches are transitions (tab INP on the phone
+CPU 352 → 40 ms). Streamed answers: with `Accept: text/event-stream`, `POST /api/result/:id/ask` sends
+the agent's steps (`step`), the answer's prose (`delta`), each citation that resolves against what was
+retrieved (`citation`), `reset` when a streamed reply turns out not to parse, and `final`, byte-for-byte
+the JSON body; refusals before the stream keep their status codes; the OpenAI client streams with
+`include_usage`, so budgets record measured tokens; the website commits streamed pieces once per
+animation frame. Simulated stand-in (700 ms to first token, 25 ms per token, tool turn then answer
+turn): first step 1.38 s, first answer text 2.26 s, total 4.68 s, against 4.57 s with nothing visible
+until the end. Live numbers come after the deploy.
 
 | Phase | Status | What is left |
 |---|---|---|

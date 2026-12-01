@@ -8,7 +8,7 @@ import {
   assignLanes,
   buildAdjacency,
   classifyEdges,
-  hopTieredDependents,
+  downstreamCount,
   type ContainerLane,
   type LaneMatch,
 } from "../lib/architecture";
@@ -95,7 +95,7 @@ export function TabSystem({ result, graph, selectedId, onSelect, onOpenImpact }:
     const downstream = (fileId: string) => {
       let value = cache.get(fileId);
       if (value === undefined) {
-        value = hopTieredDependents(adjacency, fileId).total;
+        value = downstreamCount(adjacency, fileId);
         cache.set(fileId, value);
       }
       return value;

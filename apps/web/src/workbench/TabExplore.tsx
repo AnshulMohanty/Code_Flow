@@ -2,10 +2,11 @@ import type { AnalysisResult } from "@codeflow/shared-types";
 import { useMemo, useState } from "react";
 import { RadialGraph } from "../components/RadialGraph";
 import { AskBlock } from "../components/PipelineCard";
-import { buildAdjacency, hopTieredDependents, type ContainerLane } from "../lib/architecture";
+import { buildAdjacency, downstreamCount, hopTieredDependents, type ContainerLane } from "../lib/architecture";
 import { assignLanes } from "../lib/architecture";
 import type { GraphModel } from "../lib/graphModel";
 import { moduleLabel, stripExtension } from "../lib/citation";
+import { ModuleList } from "../components/ModuleList";
 import { count } from "../lib/siteModel";
 import { suggestedQuestions } from "../lib/questions";
 import type { AskState } from "../lib/useAnalysis";
@@ -72,6 +73,7 @@ export function TabExplore({
   );
 
   const adjacency = useMemo(() => buildAdjacency(graph), [graph]);
+  const byLoc = useMemo(() => [...graph.nodes].sort((a, b) => b.loc - a.loc || a.id.localeCompare(b.id)), [graph]);
 
   const counts = useMemo(() => {
     const map = new Map<string, number>();
@@ -190,6 +192,7 @@ export function TabExplore({
               disabledReason={askDisabledReason}
               onAsk={onAsk}
               result={result}
+              stream={ask.stream ?? null}
             />
           </div>
         </div>
@@ -200,26 +203,15 @@ export function TabExplore({
             Modules ./
             <span className="panel-label-right mono">{count(graph.nodeCount)}</span>
           </p>
-          <div className="mod-list">
-            {[...graph.nodes]
-              .sort((a, b) => b.loc - a.loc || a.id.localeCompare(b.id))
-              .slice(0, 80)
-              .map((node) => (
-                <button
-                  type="button"
-                  key={node.id}
-                  className="mod-row"
-                  aria-pressed={node.id === selectedId}
-                  onClick={() => onSelect(node.id === selectedId ? null : node.id)}
-                  title={node.id}
-                >
-                  <span className="mod-name">{moduleLabel(node.id)}</span>
-                  {/* Real LOC from Inventory. `0` for a non-source node is a fact (LOC is a
-                      source-code metric), so it renders as 0 rather than being hidden. */}
-                  <span className="mod-loc">{node.loc} LOC</span>
-                </button>
-              ))}
-          </div>
+          {/* Every module, largest first, searchable and virtualized — it stopped at 80 rows before. */}
+          <ModuleList
+            items={byLoc}
+            selectedId={selectedId}
+            onSelect={(id) => onSelect(id === selectedId ? null : id)}
+            // Real LOC from Inventory. `0` for a non-source node is a fact (LOC is a source-code
+            // metric), so it renders as 0 rather than being hidden.
+            meta={(node) => <span className="mod-loc">{node.loc} LOC</span>}
+          />
 
           {selected ? (
             <>
@@ -281,16 +273,22 @@ export function NeighbourFan({
   }
   const width = 200;
   const step = width / (shown.length + 1);
+  // Labels alternate between two rows, so each has about two slots of room, and are shortened to
+  // fit it — long names (Kubernetes' `dynamicresources_…`) otherwise printed on top of each other.
+  // ~5 viewBox units per character of 7.5px Martian Mono.
+  const maxChars = Math.max(4, Math.floor((step * 2 - 6) / 5));
+  const fit = (name: string) => (name.length > maxChars ? `${name.slice(0, maxChars - 1)}…` : name);
   return (
-    <svg className="neighbour-svg" viewBox={`0 0 ${width} 96`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    <svg className="neighbour-svg" viewBox={`0 -4 ${width} 100`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       {shown.map((id, index) => {
         const x = step * (index + 1);
         return (
           <g key={id}>
             <path className="neighbour-edge" d={`M${width / 2},78 Q${(width / 2 + x) / 2},46 ${x},20`} />
             <circle cx={x} cy={20} r={2.2} fill="var(--rust)" />
-            <text className="neighbour-label" x={x} y={13} textAnchor="middle">
-              {stripExtension(id.split("/").pop() ?? id)}
+            <text className="neighbour-label" x={x} y={index % 2 === 0 ? 13 : 5} textAnchor="middle">
+              <title>{id}</title>
+              {fit(stripExtension(id.split("/").pop() ?? id))}
             </text>
           </g>
         );
@@ -323,7 +321,7 @@ export function readingSteps(
   adjacency: ReturnType<typeof buildAdjacency>,
 ): { steps: ReadingStepView[]; provenance: string } {
   const nodeIds = new Set(graph.nodes.map((node) => node.id));
-  const downstreamOf = (fileId: string) => hopTieredDependents(adjacency, fileId).total;
+  const downstreamOf = (fileId: string) => downstreamCount(adjacency, fileId);
 
   const synthesis = result.ai?.synthesis;
   if (synthesis && synthesis.readingOrder.length > 0) {

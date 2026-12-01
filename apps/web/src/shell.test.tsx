@@ -73,10 +73,12 @@ describe("the marketing shell renders with the API unreachable", () => {
 });
 
 describe("the workbench shell renders with the API unreachable", () => {
-  it("paints its chrome from the hash route alone", () => {
+  it("paints its chrome from the hash route alone", async () => {
     window.location.hash = "workbench";
     render(<App />);
-    expect(screen.getByText(/Step 01 — point at a repo/i)).toBeInTheDocument();
+    // The workbench is its own bundle now: its frame shows at once, its content when the chunk lands.
+    expect(screen.getByText(/CodeFlow/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 01 — point at a repo/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/GitHub repository/i)).toBeInTheDocument();
   });
 });

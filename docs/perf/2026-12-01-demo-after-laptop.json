@@ -1,0 +1,85 @@
+{
+  "label": "after",
+  "url": "http://localhost:4173",
+  "profile": "laptop",
+  "runs": 5,
+  "measuredAt": "2026-12-01T16:57:02.372Z",
+  "scenarios": {
+    "demo": {
+      "median": {
+        "tapToMapMs": 938,
+        "dataToMapMs": 10,
+        "inpDemoTapMs": 16,
+        "mapLoadBlockingMs": 0,
+        "mapLoadLongestTaskMs": 0,
+        "inpTabSwitchMs": 16,
+        "inpFilterMs": 16,
+        "inpSelectModuleMs": 16,
+        "jsHeapMB": 6.1,
+        "domNodes": 346
+      },
+      "runs": [
+        {
+          "tapToMapMs": 2609,
+          "dataToMapMs": 10,
+          "inpDemoTapMs": 16,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": null,
+          "inpFilterMs": 16,
+          "inpSelectModuleMs": null,
+          "jsHeapMB": 6.3,
+          "domNodes": 346
+        },
+        {
+          "tapToMapMs": 938,
+          "dataToMapMs": 11,
+          "inpDemoTapMs": 16,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": 16,
+          "inpFilterMs": null,
+          "inpSelectModuleMs": 16,
+          "jsHeapMB": 6.1,
+          "domNodes": 346
+        },
+        {
+          "tapToMapMs": 729,
+          "dataToMapMs": 10,
+          "inpDemoTapMs": 16,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": null,
+          "inpFilterMs": 16,
+          "inpSelectModuleMs": null,
+          "jsHeapMB": 6.1,
+          "domNodes": 346
+        },
+        {
+          "tapToMapMs": 944,
+          "dataToMapMs": 10,
+          "inpDemoTapMs": null,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": null,
+          "inpFilterMs": 16,
+          "inpSelectModuleMs": null,
+          "jsHeapMB": 6.1,
+          "domNodes": 346
+        },
+        {
+          "tapToMapMs": 780,
+          "dataToMapMs": 14,
+          "inpDemoTapMs": null,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": 16,
+          "inpFilterMs": 24,
+          "inpSelectModuleMs": null,
+          "jsHeapMB": 6,
+          "domNodes": 346
+        }
+      ]
+    }
+  }
+}

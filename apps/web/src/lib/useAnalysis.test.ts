@@ -124,4 +124,30 @@ describe("useAnalysis — the run driver", () => {
     expect(result.current.state).toMatchObject({ phase: "starting", target: "a/b", waitingForServer: true });
     expect(calls).toHaveLength(0);
   });
+
+  it("opens a CLI result.json in the browser: ready, marked local, no request sent", async () => {
+    stub(() => {
+      throw new Error("nothing should be fetched");
+    });
+    const file = new File([JSON.stringify({ summary: { files: 1 }, graph: { nodes: [{ id: "a.go" }], edges: [] } })], "result.json");
+    const { result } = renderHook(() => useAnalysis());
+    await act(async () => {
+      await result.current.openLocalFile(file);
+    });
+    expect(result.current.state).toMatchObject({ phase: "ready", local: true, target: "result.json" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("reports a file that is not a result, in plain words", async () => {
+    stub(() => {
+      throw new Error("nothing should be fetched");
+    });
+    const { result } = renderHook(() => useAnalysis());
+    await act(async () => {
+      await result.current.openLocalFile(new File(["{}"], "package.json"));
+    });
+    expect(result.current.state.phase).toBe("failed");
+    expect(result.current.state.error).toMatch(/not a CodeFlow result\.json/);
+  });
 });
+

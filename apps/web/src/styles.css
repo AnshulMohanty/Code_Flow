@@ -1173,6 +1173,12 @@ code {
   color: rgba(22, 18, 15, 0.45);
 }
 
+/* Two lines kept for the field's status, whether or not there is one (see RepoField). */
+.repo-status {
+  min-height: calc(2 * 1.6 * 9.5px);
+  align-content: flex-start;
+}
+
 .subline-ok {
   color: var(--live-ink);
 }
@@ -2828,6 +2834,9 @@ code {
   font-family: var(--mono);
   font-size: 9.5px;
   color: var(--chalk-3);
+  /* Long paths (Kubernetes' staging/src/k8s.io/…) wrap inside the column instead of spilling over. */
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .step-meta-rule {
@@ -3973,4 +3982,86 @@ code {
   .ai-progress-pulse {
     animation: none;
   }
+}
+
+/* ── Module list: every module, searchable, virtualized (components/ModuleList) ── */
+
+.vlist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vlist-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid var(--rule-dark-strong);
+  border-radius: 2px;
+  background: rgba(237, 231, 220, 0.03);
+  color: var(--chalk);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.vlist-search:focus {
+  outline: 1px solid var(--rust);
+  outline-offset: 0;
+}
+
+.vlist-count {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: var(--chalk-3);
+}
+
+.vlist-box {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Fixed height: ModuleList computes which rows are visible from it (MODULE_ROW_HEIGHT). */
+.vlist-row {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  align-items: center;
+}
+
+.vlist-empty {
+  margin: 8px 0 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--chalk-3);
+}
+
+/* "open result.json" — a label styled as a chip around a visually hidden file input. */
+.wb-file-chip {
+  position: relative;
+  cursor: pointer;
+}
+
+.wb-file-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.wb-file code {
+  font-family: var(--mono);
+  color: var(--chalk-2, rgba(237, 231, 220, 0.6));
+}
+
+/* A tab switch in flight (Workbench useTransition): the old panel dims instead of freezing. */
+.wb-panel {
+  transition: opacity 120ms ease;
+}
+
+.wb-panel[data-switching="true"] {
+  opacity: 0.55;
 }

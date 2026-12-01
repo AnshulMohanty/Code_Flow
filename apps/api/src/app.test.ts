@@ -555,6 +555,103 @@ describe("codeflow api", () => {
     expect(response.body.citations).toEqual([{ fileId: "src/index.ts", startLine: 1, endLine: 5 }]);
   });
 
+  describe("POST /api/result/:id/ask streamed (Accept: text/event-stream)", () => {
+    // Its own app and rate-limit store: these requests must not use up the shared app's per-minute
+    // budget, which the tests after this block rely on.
+    const streamApp = createApp({ rateLimit: { store: createInMemoryRateLimitStore() } });
+    /** Read the raw SSE body and split it into { event, data } frames. */
+    const sseText = (res: NodeJS.ReadableStream, cb: (err: Error | null, body: string) => void) => {
+      let body = "";
+      res.setEncoding?.("utf8");
+      res.on("data", (chunk: string) => (body += chunk));
+      res.on("end", () => cb(null, body));
+    };
+    const frames = (text: string) =>
+      text
+        .split("\n\n")
+        .filter(Boolean)
+        .map((frame) => {
+          const event = /^event: (.*)$/m.exec(frame)?.[1];
+          const data = /^data: (.*)$/m.exec(frame)?.[1];
+          return { event, data: data ? JSON.parse(data) : undefined };
+        });
+
+    const streamingHandler = async ({ question, onEvent }: { question: string; onEvent?: (e: never) => void }) => {
+      const emit = onEvent as ((event: unknown) => void) | undefined;
+      emit?.({ type: "step", tool: "search_code", summary: 'search_code "q" → 2 chunks' });
+      emit?.({ type: "delta", text: "Draft that " });
+      emit?.({ type: "reset" });
+      emit?.({ type: "delta", text: "Answer " });
+      emit?.({ type: "citation", citation: { fileId: "src/index.ts", startLine: 1, endLine: 5 } });
+      const answer = { answer: `Answer to: ${question}`, answered: true, citations: [{ fileId: "src/index.ts", startLine: 1, endLine: 5 }], retrievedChunkIds: ["src/index.ts#1-5"] };
+      emit?.({ type: "final", answer });
+      return answer;
+    };
+
+    it("streams step, delta, reset, citation, then a final that EQUALS the JSON response", async () => {
+      setAskHandlerForTests(streamingHandler as never);
+      const jobId = await seedAskJob();
+
+      const json = await request(streamApp).post(`/api/result/${jobId}/ask`).send({ question: "what is this?" }).expect(200);
+      const streamed = await request(streamApp)
+        .post(`/api/result/${jobId}/ask`)
+        .set("Accept", "text/event-stream")
+        .send({ question: "what is this?" })
+        .buffer(true)
+        .parse(sseText as never)
+        .expect(200);
+
+      expect(streamed.headers["content-type"]).toMatch(/text\/event-stream/);
+      expect(streamed.headers["x-accel-buffering"]).toBe("no");
+      const events = frames(streamed.body as string);
+      expect(events.map((frame) => frame.event)).toEqual(["step", "delta", "reset", "delta", "citation", "final"]);
+      expect(events.at(-1)?.data).toEqual(json.body);
+    });
+
+    it("a refusal before the stream keeps its HTTP status and JSON: 429 DAILY_LIMIT", async () => {
+      setAskHandlerForTests(streamingHandler as never);
+      const capped = createApp({ dailyCaps: createDailyCaps({ limits: { aiAnalyses: null, questions: 1 } }) });
+      const jobId = await seedAskJob();
+      await request(capped).post(`/api/result/${jobId}/ask`).set("Accept", "text/event-stream").send({ question: "one" }).expect(200);
+      const refused = await request(capped).post(`/api/result/${jobId}/ask`).set("Accept", "text/event-stream").send({ question: "two" }).expect(429);
+      expect(refused.headers["content-type"]).toMatch(/json/);
+      expect(refused.body.error.code).toBe("DAILY_LIMIT");
+    });
+
+    it("'unavailable' is a single final event", async () => {
+      const jobId = await seedAskJob(false); // no ai.rag
+      const streamed = await request(streamApp)
+        .post(`/api/result/${jobId}/ask`)
+        .set("Accept", "text/event-stream")
+        .send({ question: "anything?" })
+        .buffer(true)
+        .parse(sseText as never)
+        .expect(200);
+      const events = frames(streamed.body as string);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ event: "final", data: { unavailable: true, answered: false } });
+    });
+
+    it("a failure after the stream opened is an error event, never a crash", async () => {
+      setAskHandlerForTests(async ({ onEvent }) => {
+        onEvent?.({ type: "step", tool: "search_code", summary: "search_code → 1 chunk" });
+        throw new Error("provider exploded with internal detail");
+      });
+      const jobId = await seedAskJob();
+      const streamed = await request(streamApp)
+        .post(`/api/result/${jobId}/ask`)
+        .set("Accept", "text/event-stream")
+        .send({ question: "q" })
+        .buffer(true)
+        .parse(sseText as never)
+        .expect(200);
+      const events = frames(streamed.body as string);
+      expect(events.map((frame) => frame.event)).toEqual(["step", "error"]);
+      // The detail goes to the log, not to the visitor.
+      expect(JSON.stringify(events[1].data)).not.toContain("internal detail");
+    });
+  });
+
   it("POST /api/result/:id/ask returns 'Q&A unavailable' (not 500) when the run built no index", async () => {
     const jobId = await seedAskJob(false); // no ai.rag
     const response = await request(app).post(`/api/result/${jobId}/ask`).send({ question: "anything?" }).expect(200);

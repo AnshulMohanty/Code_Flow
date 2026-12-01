@@ -1,4 +1,5 @@
-import { Router, type RequestHandler } from "express";
+import { Router, type Request, type RequestHandler, type Response } from "express";
+import type { AgentStreamEvent } from "@codeflow/agents";
 import { BudgetExceededError, type RagAnswer } from "@codeflow/analyzers";
 import { getAnalysisJob } from "../services/analysisJobService.js";
 import { getAnalysisById } from "../services/analysisCacheService.js";
@@ -32,7 +33,18 @@ export type AskResponse = RagAnswer & {
  * Ask-the-repo endpoint (P18). `POST /api/result/:id/ask` loads the stored analysis + its
  * `ai.rag` index and answers the question grounded ONLY in retrieved code. Wallet-guarded:
  * per-IP rate limit (429) + the daily budget (honest "demo at capacity"). 404 for an unknown
- * job; a clear "Q&A unavailable" (not 500) when the run built no index. Non-streamed JSON.
+ * job; a clear "Q&A unavailable" (not 500) when the run built no index.
+ *
+ * STREAMED when the client sends `Accept: text/event-stream` (2026-12-01): server-sent events
+ *   `step`     { tool, summary }            after each agent tool call
+ *   `delta`    { text }                     a piece of the answer's prose
+ *   `citation` { fileId, startLine, endLine } a cited chunk that resolved (same rule as the final)
+ *   `reset`    {}                           drop the streamed text — that reply is being retried
+ *   `final`    <exactly the JSON body a non-streaming request gets>   — the authority
+ *   `error`    { error: { code, message } } the answer failed after the stream opened
+ * Every check that can REFUSE (validation, unknown job, the per-minute and daily limits) runs
+ * before the stream opens, so those keep their HTTP status and JSON envelope. A cached answer,
+ * "unavailable" and "at capacity" are a single `final`. Any other client gets today's JSON.
  */
 export function askRouter(rateLimit: RequestHandler, dailyCaps?: DailyCaps): Router {
   const router = Router();
@@ -51,12 +63,22 @@ export function askRouter(rateLimit: RequestHandler, dailyCaps?: DailyCaps): Rou
       // charset-checked rather than trusted: an unbounded key is a memory-exhaustion vector, and
       // a key containing separators could collide with another namespace in a shared Redis.
       const sessionId = readSessionId(req.body?.sessionId);
+      const sse = wantsEventStream(req) ? createSse(req, res) : null;
+      /** The response body, as JSON or as the stream's single `final` event. */
+      const reply = (body: AskResponse) => {
+        if (!sse) {
+          res.json(body);
+          return;
+        }
+        sse.send("final", body);
+        sse.end();
+      };
 
       const job = await getAnalysisJob(jobId); // 404 (JSON) if the job is unknown
       const unavailable = (message: string): AskResponse => ({ answer: message, answered: false, citations: [], retrievedChunkIds: [], unavailable: true });
 
       if (!job.analysisId) {
-        res.json(unavailable("Q&A is unavailable: this analysis is not ready yet."));
+        reply(unavailable("Q&A is unavailable: this analysis is not ready yet."));
         return;
       }
       const cached = await getAnalysisById(job.analysisId);
@@ -64,7 +86,7 @@ export function askRouter(rateLimit: RequestHandler, dailyCaps?: DailyCaps): Rou
         throw new ApiError(404, "NOT_FOUND", `Analysis result not found: ${job.analysisId}`, { analysisId: job.analysisId });
       }
       if (!cached.result.ai?.rag) {
-        res.json(unavailable("Q&A is unavailable for this analysis (no searchable index was built — e.g. a deterministic-only or partial run)."));
+        reply(unavailable("Q&A is unavailable for this analysis (no searchable index was built — e.g. a deterministic-only or partial run)."));
         return;
       }
 
@@ -82,6 +104,9 @@ export function askRouter(rateLimit: RequestHandler, dailyCaps?: DailyCaps): Rou
         }
       }
 
+      // From here on nothing refuses the request, so a streaming client gets its headers now and
+      // sees the first step as soon as the agent takes it.
+      sse?.open();
       try {
         const startedAt = Date.now();
         const answer = await getAskHandler()({
@@ -89,12 +114,14 @@ export function askRouter(rateLimit: RequestHandler, dailyCaps?: DailyCaps): Rou
           question,
           analysisId: job.analysisId,
           ...(sessionId ? { sessionId } : {}),
+          // The agent's own `final` is not forwarded: the route sends its body, with `sessionId`.
+          ...(sse ? { onEvent: (event: AgentStreamEvent) => forwardAgentEvent(sse, event) } : {}),
         });
         // MEASURED HERE because this is the only place that knows (V3-FINAL). Only an ANSWERED
         // response is sampled: a refusal is fast because it does no work, and letting refusals into
         // the window would make the p50 improve the more often the service failed to answer.
         if (answer.answered) recordAnswerLatency(Date.now() - startedAt);
-        res.json({ ...answer, ...(sessionId ? { sessionId } : {}) } satisfies AskResponse);
+        reply({ ...answer, ...(sessionId ? { sessionId } : {}) } satisfies AskResponse);
       } catch (error) {
         if (error instanceof BudgetExceededError) {
           const atCapacity: AskResponse = {
@@ -104,15 +131,88 @@ export function askRouter(rateLimit: RequestHandler, dailyCaps?: DailyCaps): Rou
             retrievedChunkIds: [],
             atCapacity: true,
           };
-          res.json(atCapacity);
+          reply(atCapacity);
           return;
         }
-        throw error;
+        if (!sse) throw error;
+        // The stream is open, so the JSON error handler can no longer answer: say it in the stream.
+        // The detail goes to the log, not to the visitor.
+        console.error(`[codeflow] streamed answer failed: ${error instanceof Error ? error.message : String(error)}`);
+        sse.send("error", { error: { code: "INTERNAL_ERROR", message: "The answer failed. Please try again." } });
+        sse.end();
       }
     }),
   );
 
   return router;
+}
+
+function wantsEventStream(req: Request): boolean {
+  return (req.get("accept") ?? "").includes("text/event-stream");
+}
+
+interface SseWriter {
+  open(): void;
+  send(event: string, data: unknown): void;
+  end(): void;
+}
+
+/**
+ * One server-sent-event response. Opened lazily (so a refusal before it still gets a JSON status),
+ * and safe after the client has gone: writes stop instead of throwing on a closed socket.
+ */
+function createSse(_req: Request, res: Response): SseWriter {
+  let opened = false;
+  let closed = false;
+  // The RESPONSE's close, not the request's: express.json() has already read this POST's body, so
+  // the request stream emitted its own "close" before this handler ran and would never signal the
+  // visitor leaving. The response closes when the connection does (or when we end it).
+  res.on("close", () => {
+    closed = true;
+  });
+  const open = () => {
+    if (opened) return;
+    opened = true;
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    // Same reason as the job-events stream: a buffering proxy would deliver it all at the end.
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+  };
+  return {
+    open,
+    send(event, data) {
+      open();
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    },
+    end() {
+      open();
+      if (!res.writableEnded) res.end();
+    },
+  };
+}
+
+/** The agent's events, minus its `final` (the route sends its own body as `final`). */
+function forwardAgentEvent(sse: SseWriter, event: AgentStreamEvent): void {
+  switch (event.type) {
+    case "step":
+      sse.send("step", { tool: event.tool, summary: event.summary });
+      return;
+    case "delta":
+      sse.send("delta", { text: event.text });
+      return;
+    case "citation":
+      sse.send("citation", event.citation);
+      return;
+    case "reset":
+      sse.send("reset", {});
+      return;
+    case "final":
+      return;
+  }
 }
 
 /** Max characters of a client-supplied session id. Long enough for a UUID, bounded because the
