@@ -263,6 +263,18 @@ export interface Adjacency {
 }
 
 export function buildAdjacency(model: GraphModel): Adjacency {
+  // One per graph: every tab asks for it, and sharing the object also shares the dependents caches
+  // keyed on it, so switching tabs never re-walks a large repository.
+  const cached = ADJACENCY_CACHE.get(model);
+  if (cached) return cached;
+  const built = computeAdjacency(model);
+  ADJACENCY_CACHE.set(model, built);
+  return built;
+}
+
+const ADJACENCY_CACHE = new WeakMap<GraphModel, Adjacency>();
+
+function computeAdjacency(model: GraphModel): Adjacency {
   const importers = new Map<string, string[]>();
   const imports = new Map<string, string[]>();
   for (const node of model.nodes) {
@@ -312,17 +324,32 @@ const TIER_LABELS: Record<1 | 2 | 3 | 4, string> = {
  * the same action.
  */
 export function hopTieredDependents(adjacency: Adjacency, fileId: string): HopTiers {
-  const byHop = new Map<string, number>();
+  // Cached per graph: the same module's tiers are asked for again on every re-render and tab switch,
+  // and on a large repository each answer is a walk over tens of thousands of files. Callers read
+  // the result and never modify it.
+  let cache = TIER_CACHE.get(adjacency);
+  if (!cache) TIER_CACHE.set(adjacency, (cache = new Map()));
+  const hit = cache.get(fileId);
+  if (hit) return hit;
+
+  // Bucketed DURING the walk (one pass) rather than by filtering every reached file four times
+  // afterwards — that filtering was ~40% of the main-thread time opening Kubernetes (26,727 modules)
+  // in the workbench, measured 2026-12-01.
+  const buckets: [string[], string[], string[], string[]] = [[], [], [], []];
   let frontier = adjacency.importers.get(fileId) ?? [];
   const seen = new Set<string>([fileId]);
   let hop = 1;
+  let total = 0;
+  let maxHops = 0;
 
   while (frontier.length > 0) {
     const next: string[] = [];
     for (const id of frontier) {
       if (seen.has(id)) continue;
       seen.add(id);
-      byHop.set(id, hop);
+      buckets[Math.min(hop, 4) - 1].push(id);
+      total += 1;
+      maxHops = hop;
       for (const importer of adjacency.importers.get(id) ?? []) {
         if (!seen.has(importer)) next.push(importer);
       }
@@ -331,23 +358,46 @@ export function hopTieredDependents(adjacency: Adjacency, fileId: string): HopTi
     hop += 1;
   }
 
-  const bucket = (level: 1 | 2 | 3 | 4): string[] =>
-    [...byHop.entries()]
-      .filter(([, depth]) => (level === 4 ? depth >= 4 : depth === level))
-      .map(([id]) => id)
-      .sort();
-
   const tiers: HopTier[] = ([1, 2, 3, 4] as const).map((level) => ({
     hops: level,
     label: TIER_LABELS[level],
-    fileIds: bucket(level),
+    fileIds: buckets[level - 1].sort(),
   }));
 
-  return {
-    tiers,
-    total: byHop.size,
-    maxHops: byHop.size === 0 ? 0 : Math.max(...byHop.values()),
-  };
+  const answer: HopTiers = { tiers, total, maxHops };
+  cache.set(fileId, answer);
+  return answer;
+}
+
+const TIER_CACHE = new WeakMap<Adjacency, Map<string, HopTiers>>();
+const COUNT_CACHE = new WeakMap<Adjacency, Map<string, number>>();
+
+/**
+ * How many files depend on this one, at any distance — `hopTieredDependents(...).total` without
+ * building or sorting the tiers. The system diagram asks it for every candidate box.
+ */
+export function downstreamCount(adjacency: Adjacency, fileId: string): number {
+  const tiered = TIER_CACHE.get(adjacency)?.get(fileId);
+  if (tiered) return tiered.total;
+  let cache = COUNT_CACHE.get(adjacency);
+  if (!cache) COUNT_CACHE.set(adjacency, (cache = new Map()));
+  const hit = cache.get(fileId);
+  if (hit !== undefined) return hit;
+
+  const seen = new Set<string>([fileId]);
+  const queue: string[] = [...(adjacency.importers.get(fileId) ?? [])];
+  let total = 0;
+  for (let head = 0; head < queue.length; head++) {
+    const id = queue[head];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    total += 1;
+    for (const importer of adjacency.importers.get(id) ?? []) {
+      if (!seen.has(importer)) queue.push(importer);
+    }
+  }
+  cache.set(fileId, total);
+  return total;
 }
 
 /**

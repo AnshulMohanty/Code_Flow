@@ -1,0 +1,69 @@
+{
+  "label": "Kubernetes result.json (26,727 modules), virtualized",
+  "url": "http://localhost:4173",
+  "profile": "laptop",
+  "runs": 3,
+  "measuredAt": "2026-12-01T17:01:43.219Z",
+  "scenarios": {
+    "local": {
+      "median": {
+        "fileToMapMs": 703,
+        "mapLoadBlockingMs": 204,
+        "mapLoadLongestTaskMs": 253,
+        "tabContentMs": 263,
+        "inpTabSwitchMs": 24,
+        "inpFilterMs": 32,
+        "inpSelectModuleMs": 16,
+        "jsHeapMB": 103.4,
+        "domNodes": 892,
+        "inpSearchTypingMs": null,
+        "scrollLongestTaskMs": 0,
+        "scrollBlockingMs": 0
+      },
+      "runs": [
+        {
+          "fileToMapMs": 777,
+          "mapLoadBlockingMs": 218,
+          "mapLoadLongestTaskMs": 264,
+          "tabContentMs": 262,
+          "inpTabSwitchMs": 16,
+          "inpFilterMs": 32,
+          "inpSelectModuleMs": 16,
+          "jsHeapMB": 103.4,
+          "domNodes": 892,
+          "inpSearchTypingMs": null,
+          "scrollLongestTaskMs": 0,
+          "scrollBlockingMs": 0
+        },
+        {
+          "fileToMapMs": 703,
+          "mapLoadBlockingMs": 200,
+          "mapLoadLongestTaskMs": 250,
+          "tabContentMs": 263,
+          "inpTabSwitchMs": 24,
+          "inpFilterMs": 16,
+          "inpSelectModuleMs": 16,
+          "jsHeapMB": 100.2,
+          "domNodes": 892,
+          "inpSearchTypingMs": null,
+          "scrollLongestTaskMs": 0,
+          "scrollBlockingMs": 0
+        },
+        {
+          "fileToMapMs": 698,
+          "mapLoadBlockingMs": 204,
+          "mapLoadLongestTaskMs": 253,
+          "tabContentMs": 267,
+          "inpTabSwitchMs": 24,
+          "inpFilterMs": 32,
+          "inpSelectModuleMs": 16,
+          "jsHeapMB": 110.6,
+          "domNodes": 892,
+          "inpSearchTypingMs": null,
+          "scrollLongestTaskMs": 0,
+          "scrollBlockingMs": 0
+        }
+      ]
+    }
+  }
+}

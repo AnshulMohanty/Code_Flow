@@ -3,6 +3,7 @@ import { getAnalysisJob, getAnalysisJobProgress } from "../services/analysisJobS
 import { getAnalysisById } from "../services/analysisCacheService.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
+import { resultViewFrom } from "../utils/resultView.js";
 
 export const resultsRouter = Router();
 
@@ -33,12 +34,14 @@ resultsRouter.get(
       });
     }
 
-    const cached = await getAnalysisById(job.analysisId);
+    const view = resultViewFrom(req.query.view);
+    const cached = await getAnalysisById(job.analysisId, { view });
     if (!cached) {
       throw new ApiError(404, "NOT_FOUND", `Analysis result not found: ${job.analysisId}`, {
         analysisId: job.analysisId,
       });
     }
+    res.setHeader("X-CodeFlow-View", view);
     res.json(cached.result);
   }),
 );
@@ -47,10 +50,12 @@ resultsRouter.get(
   "/api/analysis/:analysisId",
   asyncHandler(async (req, res) => {
     const analysisId = String(req.params.analysisId);
-    const cached = await getAnalysisById(analysisId);
+    const view = resultViewFrom(req.query.view);
+    const cached = await getAnalysisById(analysisId, { view });
     if (!cached) {
       throw new ApiError(404, "NOT_FOUND", `Analysis result not found: ${analysisId}`, { analysisId });
     }
+    res.setHeader("X-CodeFlow-View", view);
     res.json(cached.result);
   }),
 );

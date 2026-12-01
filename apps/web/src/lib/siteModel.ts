@@ -98,7 +98,15 @@ export interface MetaFacts {
   analyzerVersion: string;
   build: string | null;
   answerLatency: { p50Ms: number | null; p95Ms: number | null; sampleCount: number; scope: string };
-  indexed: Array<{ analysisId: string; repoFullName: string; commitSha: string; fileCount: number; completedAt: string }>;
+  indexed: Array<{
+    analysisId: string;
+    repoFullName: string;
+    commitSha: string;
+    fileCount: number;
+    completedAt: string;
+    /** "full" when the stored result has the guide and the Q&A index. Absent from older servers. */
+    runMode?: string;
+  }>;
   serverTime: string;
   /**
    * What AI this server can run (2026-11-25). OPTIONAL: an older server omits it, and the UI then
@@ -240,7 +248,9 @@ function rowDetail(id: PipelineRowId, result: AnalysisResult, status: PipelineRo
     case "embed": {
       const rag = result.ai?.rag;
       if (!rag) return status === "skipped" ? skippedAiDetail(result, "no-embedding-provider") : null;
-      return `chunks · ${count(rag.chunks.length)} vectors · dim ${rag.embeddingDim}`;
+      // `chunkCount`, not `chunks.length`: the web view of a result leaves the chunk records on the
+      // server (see apiClient.getResult) and keeps their count.
+      return `chunks · ${count(rag.chunkCount ?? rag.chunks.length)} vectors · dim ${rag.embeddingDim}`;
     }
     case "ground": {
       const synthesis = result.ai?.synthesis;

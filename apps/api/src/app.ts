@@ -10,6 +10,7 @@ import { notFound } from "./middleware/notFound.js";
 import { createRateLimitMiddleware, type RateLimitOptions } from "./middleware/rateLimit.js";
 import { createCorsMiddleware } from "./middleware/cors.js";
 import { createDailyCaps, type DailyCaps } from "./middleware/dailyCap.js";
+import type { RemoteHeadResolver } from "./services/remoteHead.js";
 
 export interface CreateAppOptions {
   /** Per-IP rate-limit config (Guard 4). Defaults to an in-memory store + @codeflow/config
@@ -26,6 +27,12 @@ export interface CreateAppOptions {
   /** Per-visitor daily caps on AI analyses and questions. Defaults to env
    *  (`DAILY_AI_ANALYSES_PER_IP`, `DAILY_QUESTIONS_PER_IP`) on the rate limiter's store. */
   dailyCaps?: DailyCaps;
+  /**
+   * Resolves the commit a request would analyse BEFORE queueing, so a stored result is returned at
+   * once instead of after a clone (services/remoteHead.ts). Off unless injected: the composition
+   * root (index.ts) turns it on, so the hermetic suite never runs `git ls-remote` against GitHub.
+   */
+  headResolver?: RemoteHeadResolver;
 }
 
 /** `TRUST_PROXY_HOPS` → a hop count; anything that is not a whole number ≥ 0 means 0 (trust nothing). */
@@ -55,7 +62,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // nothing, and the UI reads it on every page load.
   app.use(metaRouter(dailyCaps.limits));
   app.use("/api/analyze", rateLimit);
-  app.use(createAnalyzeRouter(dailyCaps));
+  app.use(createAnalyzeRouter(dailyCaps, { headResolver: options.headResolver }));
   app.use(jobsRouter);
   app.use(askRouter(rateLimit, dailyCaps)); // POST /api/result/:id/ask (rate-limited)
   app.use(resultsRouter);

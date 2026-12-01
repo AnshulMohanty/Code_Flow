@@ -94,15 +94,18 @@ export function RepoField({ onAnalyze, busy, autoFocus, error, notReady, mode, e
           disabled={busy || Boolean(notReady)}
           title={notReady ?? undefined}
         >
-          {busy ? "Analyzing…" : notReady ? "Warming up…" : "Analyze"}
+          {busy ? "Analyzing…" : notReady ? "Waking up…" : "Analyze"}
         </button>
       </div>
       {mode ? (
         <ModeSwitch choice={mode.choice} availability={mode.availability} onChange={mode.onChange} disabled={busy} />
       ) : null}
       </div>
+      {/* ONE STATUS SLOT, ALWAYS PRESENT, with room for two lines reserved (.repo-status). It used to
+          appear and disappear: when the server woke, the "Waking the server…" line vanished and,
+          because the hero is bottom-aligned, the whole headline jumped (measured 2026-12-01). */}
       {parseError || error ? (
-        <p className="subline repo-error" role="alert">
+        <p className="subline repo-error repo-status" role="alert">
           <span>{parseError ?? error}</span>
           {!parseError && errorAction ? (
             <button type="button" className="link-btn" onClick={errorAction.run}>
@@ -113,10 +116,12 @@ export function RepoField({ onAnalyze, busy, autoFocus, error, notReady, mode, e
       ) : notReady ? (
         // Not role="alert": nothing has gone wrong. It is a state the page is passing through, and
         // announcing it as an error would be its own small lie.
-        <p className="subline" data-not-ready="true">
+        <p className="subline repo-status" data-not-ready="true">
           {notReady}
         </p>
-      ) : null}
+      ) : (
+        <p className="subline repo-status" aria-hidden="true" />
+      )}
     </form>
   );
 }

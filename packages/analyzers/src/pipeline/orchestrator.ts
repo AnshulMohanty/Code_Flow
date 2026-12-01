@@ -97,6 +97,24 @@ export interface RunPipelineOptions {
    * stage computes its own inputs exactly as it did before.
    */
   speculate?: boolean;
+  /**
+   * Called ONCE with a PREVIEW of the result, the moment every deterministic stage has completed
+   * while at least one AI stage has still to finish — so a client can show the map while the guide
+   * and the Q&A index are being built. On the hosted demo (2026-12-01, AnshulMohanty/Code_Flow) the
+   * map was complete 31 s into a 115 s run, and the visitor saw nothing until the end.
+   *
+   * Not called for a run with no AI stages (nothing to wait for), a cache hit or an AI-only retry
+   * (the map came from the cache, so there is nothing new to show early), or a run whose
+   * deterministic part failed or was aborted.
+   *
+   * The preview says it is unfinished: AI stages are listed "running" (already launched) or
+   * "pending", `pipeline.status` is "partial", `pipeline.inProgress` is true, there is no
+   * `completedAt`, and `producedBy` lists only the stages that completed.
+   *
+   * FIRE-AND-FORGET: invoked on a microtask; a throw or rejection is logged and ignored, and the run
+   * never waits for it. A preview is a convenience and must not be able to fail or slow a run.
+   */
+  onDeterministicReady?: (result: AnalysisResult) => void | Promise<void>;
 }
 
 export interface PipelineRunResult {
@@ -342,6 +360,62 @@ export async function runPipeline(
     }
   };
 
+  /** Set once the map preview has been handed out — see `onDeterministicReady`. */
+  let previewSent = false;
+
+  /**
+   * Hand out the map preview if this is the moment: every deterministic stage ran and completed in
+   * THIS run, and an AI stage has still to finish. Built from a COPY of the slices (the project-type
+   * reconciliation writes the slice object it is given), so the run's own slices are untouched.
+   */
+  const maybeSendPreview = () => {
+    const hook = options.onDeterministicReady;
+    if (!hook || previewSent) return;
+    // An AI-only retry seeded the map from the cache: there is nothing new to show early.
+    if (coveredStageIds.size > 0) return;
+    if (deterministicFailed || aborted || signal?.aborted) return;
+    const deterministic = stages.filter((candidate) => candidate.kind === "deterministic");
+    const ai = stages.filter((candidate) => candidate.kind === "ai");
+    if (deterministic.length === 0 || ai.length === 0) return;
+    if (!deterministic.every((candidate) => settled.has(candidate.id))) return;
+    const finished = new Set(records.map((record) => record.stage));
+    if (ai.every((candidate) => finished.has(candidate.id))) return;
+
+    previewSent = true;
+    try {
+      const previewSlices: Partial<AnalysisResultSlices> = { ...slices };
+      reconcileProjectType(previewSlices, noopLogger);
+      const previewSummary: PipelineRunSummary = {
+        stages: [
+          ...records,
+          ...stages
+            .filter((candidate) => !finished.has(candidate.id))
+            .map((candidate): StageRunRecord => ({
+              stage: candidate.id,
+              kind: candidate.kind,
+              status: launched.has(candidate.id) ? "running" : "pending",
+            })),
+        ],
+        status: "partial",
+        inProgress: true,
+        ...(statusReason ? { statusReason } : {}),
+        startedAt: iso(runStartedAt),
+      };
+      const preview = assembleResult(input, ctx, previewSlices, previewSummary, [...warnings], now);
+      void Promise.resolve()
+        .then(() => hook(preview))
+        .catch((error: unknown) => {
+          logger.warn("Map preview hook failed (ignored; the run continues).", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    } catch (error) {
+      logger.warn("Map preview could not be assembled (ignored; the run continues).", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   for (let i = 0; i < stages.length; i++) {
     const stage = stages[i];
     const stageIndex = i + 1;
@@ -500,6 +574,8 @@ export async function runPipeline(
       // reads are satisfied can start — while this loop moves on to the next declared stage.
       launchReady();
       launchSpeculations();
+      // After the launches, so an AI stage already in flight is reported "running", not "pending".
+      maybeSendPreview();
     } catch (error) {
       const durationMs = layerDurations.get(stage.id) ?? now() - startedAt;
       const message = error instanceof Error ? error.message : "Unknown stage error.";

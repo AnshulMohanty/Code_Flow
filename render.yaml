@@ -125,6 +125,14 @@ services:
       pnpm --filter @codeflow/web build
     staticPublishPath: apps/web/dist
     pullRequestPreviewsEnabled: false
+    # Vite names every file under /assets/ after a hash of its content, so a file there never changes
+    # and browsers may keep it for a year. Without this Render serves `max-age=0` and every repeat visit
+    # re-checks every file (measured 2026-12-01). index.html and config.js are NOT under /assets/ and
+    # keep the default, so a deploy is still picked up on the next visit.
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
     envVars:
       # A STATIC SITE HAS NO ENTRYPOINT, so the runtime /config.js injection that the web
       # Dockerfile does (apps/web/docker/40-codeflow-config.sh) cannot run here — the API URL is

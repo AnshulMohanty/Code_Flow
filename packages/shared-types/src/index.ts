@@ -1347,6 +1347,13 @@ export interface PipelineRunSummary {
   status: PipelineRunStatus;
   startedAt: string;
   completedAt?: string;
+  /**
+   * True ONLY on a map preview (`GET /api/job/:id/preview`): every deterministic stage completed and
+   * the AI stages listed "running"/"pending" have not finished yet. `status` then reads "partial"
+   * (the map is usable, the AI output is not there yet) and `completedAt` is absent. A finished run
+   * never carries it.
+   */
+  inProgress?: boolean;
 }
 
 // ── ERROR CONTRACT ───────────────────────────────────────────────────────────

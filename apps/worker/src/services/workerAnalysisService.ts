@@ -19,6 +19,9 @@ function positiveInt(value: string | undefined): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+/** Embedding batches in flight when `EMBEDDING_CONCURRENCY` is unset (the RAG stage's own default). */
+const DEFAULT_EMBEDDING_CONCURRENCY = 3;
+
 export const env = {
   mongoUri: process.env.MONGO_URI || "mongodb://localhost:27017/codeflow",
   redisUrl: process.env.REDIS_URL || "redis://localhost:6379",
@@ -59,6 +62,9 @@ export const env = {
   /** Chunks embedded per Q&A index (`MAX_INDEX_CHUNKS`); over it, the most connected files first.
    *  Unset ⇒ no cap. Bounds memory, embedding spend and vector storage on a small host. */
   maxIndexChunks: positiveInt(process.env.MAX_INDEX_CHUNKS),
+  /** Embedding batches in flight at once while building the Q&A index (`EMBEDDING_CONCURRENCY`).
+   *  Default 3; 1 restores the one-at-a-time behaviour. Each in-flight batch holds a few MB. */
+  embeddingConcurrency: positiveInt(process.env.EMBEDDING_CONCURRENCY) ?? DEFAULT_EMBEDDING_CONCURRENCY,
   /** `EMBEDDING_CACHE=false` skips the per-chunk embedding cache in Mongo (a second copy of every
    *  vector; see the RAG stage). Default on. */
   embeddingCache: (process.env.EMBEDDING_CACHE || "").trim().toLowerCase() !== "false",

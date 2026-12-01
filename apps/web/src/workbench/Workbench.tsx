@@ -1,17 +1,20 @@
 import type { AnalysisResult } from "@codeflow/shared-types";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useTransition } from "react";
 import { CommandPalette, usePaletteHotkey, type PaletteItem } from "../components/CommandPalette";
+import { copyWithToast } from "../components/Toast";
 import { Hud } from "../components/Hud";
 import { ModeBadge } from "../components/ModeSwitch";
 import { mentionsEnvVar, visitorBanners, type AiAvailability, type AiChoice } from "../lib/aiMode";
 import { buildGraphModel } from "../lib/graphModel";
 import { buildSiteModel, count, formatMs, NOT_MEASURED } from "../lib/siteModel";
-import { askDisabledReason } from "../site/MarketingSite";
+import { askDisabledReason } from "../lib/askState";
 import { RepoField } from "../site/RepoField";
 import { DemoStrip } from "../site/DemoStrip";
 import type { AnalysisState, AskState } from "../lib/useAnalysis";
 import type { MetaState } from "../lib/useMeta";
 import { analyzeBlockedReason, type WakeState } from "../lib/useWake";
+import { demoCaption, recentRepos, type AnalyzeHandler } from "../lib/runLink";
+import { DEMO_REPOS, demoFullName } from "../lib/demoRepos";
 import { hasDomainLanes, TabDomains } from "./TabDomains";
 import { TabExplore } from "./TabExplore";
 import { TabImpact } from "./TabImpact";
@@ -22,11 +25,13 @@ import { TabSystem } from "./TabSystem";
  *
  * Three phases, and they are the run's real phases rather than a wizard:
  *   STEP 01  no analysis — point at a repo, with the deployment's REAL indexed list beside it.
- *   STEP 02  resolving — the six rows filling from live per-stage events.
+ *   STEP 02  resolving — the six rows filling from live per-stage events (or, while a sleeping
+ *            server wakes, what the request is waiting for).
  *   TABS     ready — 01 SYSTEM · 02 EXPLORE · 03 IMPACT · 04 DOMAINS.
  *
  * The tabs appear only once there is a result, because a tab that opens onto nothing is worse than a
- * tab that is not there. The `p50 · $ · cURL` HUD is present throughout and reports em-dashes until
+ * tab that is not there. The MAP PREVIEW counts: it arrives when the deterministic stages finish and
+ * the tabs open on it while a strip says which AI parts are still being built. The `p50 · $ · cURL` HUD is present throughout and reports em-dashes until
  * the figures exist.
  */
 
@@ -61,7 +66,9 @@ export interface WorkbenchProps {
   wake: WakeState;
   analysis: AnalysisState;
   ask: AskState;
-  onAnalyze(input: { owner: string; repo: string }): void;
+  onAnalyze: AnalyzeHandler;
+  /** Open a CLI result.json in this browser (never uploaded). */
+  onOpenFile?(file: File): void;
   onAsk(question: string): void;
   onExit(): void;
   /** The Map only / Map + AI switch, or null when the server does not offer modes. */
@@ -71,8 +78,20 @@ export interface WorkbenchProps {
 
 export type WorkbenchMode = { choice: AiChoice; availability: AiAvailability; onChange(choice: AiChoice): void };
 
-export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit, mode, modeBadge }: WorkbenchProps) {
-  const [tab, setTab] = useState<WorkbenchTab>("system");
+export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, onAsk, onExit, mode, modeBadge }: WorkbenchProps) {
+  const [tab, setTabNow] = useState<WorkbenchTab>("system");
+  // TAB SWITCHES ARE TRANSITIONS (2026-12-01). On Kubernetes (26,727 modules) at a phone's CPU speed,
+  // rendering a tab took ~300 ms inside the click, so the tap felt dead (INP 296 ms, measured). The
+  // button now answers at once (`pendingTab`) and the panel renders right after, dimmed meanwhile.
+  const [pendingTab, setPendingTab] = useState<WorkbenchTab | null>(null);
+  const [switching, startTabTransition] = useTransition();
+  const setTab = useCallback((next: WorkbenchTab) => {
+    setPendingTab(next);
+    startTabTransition(() => {
+      setTabNow(next);
+      setPendingTab(null);
+    });
+  }, []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -116,7 +135,50 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit,
   }, [result, onExit, jump]);
 
   const busy = analysis.phase === "starting" || analysis.phase === "running";
-  const banners = useMemo(() => visitorBanners(result), [result]);
+  // While the map is a preview, the AI parts are on their way, not missing — no banner may say otherwise.
+  const partial = Boolean(analysis.partial && busy);
+  const banners = useMemo(() => (partial ? [] : visitorBanners(result)), [partial, result]);
+  const askReason = result
+    ? analysis.local
+      ? "Opened from a file: questions run against an index on the server, and this result never left your browser. To ask about a local repository, use the MCP server (README → Ask)."
+      : partial
+        ? "The Q&A index is still being built — questions open here as soon as it is ready."
+        : askDisabledReason(result, ask)
+    : null;
+
+  // Memoized so the instant tab-button update (pendingTab) does not re-render the panel it is leaving.
+  const panel = useMemo(
+    () =>
+      result && graph && model ? (
+        <>
+            {activeTab === "system" ? (
+              <TabSystem
+                result={result}
+                graph={graph}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                onOpenImpact={(fileId) => jump("impact", fileId)}
+              />
+            ) : null}
+            {activeTab === "explore" ? (
+              <TabExplore
+                result={result}
+                graph={graph}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                ask={ask}
+                onAsk={onAsk}
+                askDisabledReason={askReason}
+              />
+            ) : null}
+            {activeTab === "impact" ? (
+              <TabImpact result={result} graph={graph} selectedId={selectedId} onSelect={setSelectedId} />
+            ) : null}
+            {activeTab === "domains" ? <TabDomains result={result} graph={graph} onSelect={(id) => jump("impact", id ?? undefined)} /> : null}
+        </>
+      ) : null,
+    [activeTab, result, graph, model, selectedId, ask, onAsk, askReason, jump],
+  );
 
   return (
     <div className="wb dark">
@@ -125,7 +187,10 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit,
           ⌗
         </span>
         <strong style={{ fontFamily: "var(--display)", letterSpacing: "-0.03em" }}>CodeFlow</strong>
-        <span className="wb-repo">{result ? model?.repoFullName : (analysis.target ?? "no repository")}</span>
+        <span className="wb-repo">
+          {result ? model?.repoFullName : (analysis.target ?? "no repository")}
+          {analysis.local && analysis.target ? ` · from ${analysis.target}` : ""}
+        </span>
 
         {result ? (
           <div className="wb-tabs" role="tablist" aria-label="Workbench views">
@@ -135,7 +200,7 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit,
                 type="button"
                 role="tab"
                 className="wb-tab"
-                aria-selected={activeTab === entry.id}
+                aria-selected={(pendingTab ?? activeTab) === entry.id}
                 onClick={() => setTab(entry.id)}
               >
                 {entry.num} {entry.label.toUpperCase()}
@@ -147,6 +212,16 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit,
         <div className="wb-right">
           <ModeBadge badge={modeBadge ?? null} />
           {model ? <Hud numbers={model.numbers} jobId={analysis.jobId} /> : null}
+          {result && analysis.phase === "ready" && !analysis.local ? (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => void copyWithToast(window.location.href, "⌗ link copied — it opens this exact analysis")}
+              title="Copy a link to this analysis (opens free, in map-only mode)"
+            >
+              copy link
+            </button>
+          ) : null}
           <button type="button" className="kbd" onClick={() => setPaletteOpen(true)} aria-label="Open command palette">
             ⌘K
           </button>
@@ -171,6 +246,8 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit,
           </div>
         ) : null}
 
+        {partial ? <AiProgressStrip analysis={analysis} /> : null}
+
         {/* Honest degradation, carried from the run itself and shown before anything else — in this
             app's own words, one line per reason. The worker's `detail` strings are operator text
             (they can name environment variables) and are never rendered to a visitor. */}
@@ -184,36 +261,13 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit,
         ))}
 
         {!result && !busy ? (
-          <EntryStep meta={meta} wake={wake} onAnalyze={onAnalyze} error={analysis.error} mode={mode ?? null} />
+          <EntryStep meta={meta} wake={wake} onAnalyze={onAnalyze} onOpenFile={onOpenFile} error={analysis.error} mode={mode ?? null} />
         ) : !result ? (
           <ResolvingStep analysis={analysis} meta={meta} />
         ) : graph && model ? (
-          <>
-            {activeTab === "system" ? (
-              <TabSystem
-                result={result}
-                graph={graph}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-                onOpenImpact={(fileId) => jump("impact", fileId)}
-              />
-            ) : null}
-            {activeTab === "explore" ? (
-              <TabExplore
-                result={result}
-                graph={graph}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-                ask={ask}
-                onAsk={onAsk}
-                askDisabledReason={askDisabledReason(result, ask)}
-              />
-            ) : null}
-            {activeTab === "impact" ? (
-              <TabImpact result={result} graph={graph} selectedId={selectedId} onSelect={setSelectedId} />
-            ) : null}
-            {activeTab === "domains" ? <TabDomains result={result} graph={graph} onSelect={(id) => jump("impact", id ?? undefined)} /> : null}
-          </>
+          <div className="wb-panel" data-switching={pendingTab !== null || switching}>
+            {panel}
+          </div>
         ) : null}
       </main>
 
@@ -225,7 +279,8 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onAsk, onExit,
 /**
  * STEP 01 — "Give me a URL. I'll give you the map."
  *
- * The `indexed:` row is the deployment's REAL analysis history from `/api/meta`, newest first. A
+ * The `also analysed here:` row is the deployment's REAL analysis history from `/api/meta`, newest
+ * first, one chip per repository. A
  * hardcoded list of well-known repositories there would be the prototype's sample data shipped as
  * the user's own history — which is the most convincing way a UI can lie.
  */
@@ -233,16 +288,21 @@ export function EntryStep({
   meta,
   wake,
   onAnalyze,
+  onOpenFile,
   error,
   mode,
 }: {
   meta: MetaState;
   wake: WakeState;
-  onAnalyze(input: { owner: string; repo: string }): void;
+  onAnalyze: AnalyzeHandler;
+  onOpenFile?(file: File): void;
   error: string | null;
   mode?: WorkbenchMode | null;
 }) {
-  const indexed = meta.facts?.indexed ?? [];
+  // One chip per repository (the server lists one per stored commit), minus the demos, which have
+  // their own row. Every chip opens a commit the server has already analysed.
+  const demoNames = new Set(DEMO_REPOS.map((demo) => demoFullName(demo).toLowerCase()));
+  const others = recentRepos(meta.facts?.indexed).filter((entry) => !demoNames.has(entry.repoFullName.toLowerCase()));
   return (
     <div className="wb-entry">
       <p className="wb-step">Step 01 — point at a repo</p>
@@ -250,36 +310,55 @@ export function EntryStep({
         Give me a URL. I&rsquo;ll give you the map.
       </h1>
       <RepoField onAnalyze={onAnalyze} autoFocus error={error} notReady={analyzeBlockedReason(wake)} mode={mode ?? null} />
-      <p className="wb-recents">
-        <span>indexed:</span>
-        {meta.status === "loading" ? (
-          <span className="chip-count">loading…</span>
-        ) : meta.status === "error" ? (
-          // Not "nothing yet": we do not know, because the server did not answer. Saying it has
-          // analysed nothing would be a claim about a server we could not reach.
+      <DemoStrip onAnalyze={onAnalyze} caption={demoCaption(meta.facts?.indexed, DEMO_REPOS.map(demoFullName))} />
+      {meta.status === "error" ? (
+        // Not "nothing yet": we do not know, because the server did not answer. Saying it has
+        // analysed nothing would be a claim about a server we could not reach.
+        <p className="wb-recents">
+          <span>also analysed here:</span>
           <span className="chip-count">unknown — the server did not answer</span>
-        ) : indexed.length === 0 ? (
-          <span className="chip-count">
-            nothing yet — this deployment has not analysed a repository
-          </span>
-        ) : (
-          indexed.map((entry) => (
+        </p>
+      ) : others.length > 0 ? (
+        <p className="wb-recents">
+          <span>also analysed here:</span>
+          {others.map((entry) => (
             <button
               key={entry.analysisId}
               type="button"
               className="chip"
               onClick={() => {
                 const [owner, repo] = entry.repoFullName.split("/");
-                if (owner && repo) onAnalyze({ owner, repo });
+                if (owner && repo) onAnalyze({ owner, repo }, { pin: true });
               }}
               title={`${entry.repoFullName} · ${count(entry.fileCount)} files · ${entry.commitSha.slice(0, 7)}`}
             >
               {entry.repoFullName}
             </button>
-          ))
-        )}
-      </p>
-      <DemoStrip onAnalyze={onAnalyze} caption="cached demos — open one instantly:" />
+          ))}
+        </p>
+      ) : null}
+      {onOpenFile ? (
+        <p className="wb-recents wb-file">
+          <span>or open a CLI result:</span>
+          <label className="chip wb-file-chip">
+            open result.json
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="wb-file-input"
+              data-result-file="true"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) onOpenFile(file);
+                event.target.value = "";
+              }}
+            />
+          </label>
+          <span className="chip-count">
+            read in this browser, never uploaded · any size: <code>codeflow-local analyze . --out result.json</code>
+          </span>
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -303,9 +382,13 @@ export function ResolvingStep({ analysis, meta }: { analysis: AnalysisState; met
       <div className="wb-head">
         <h1 className="display display-m">{analysis.target ?? "resolving"}</h1>
         <p className="wb-head-note">
-          {analysis.progress?.currentStep ?? "queued"} ·{" "}
-          {total > 0 ? formatMs(total) : NOT_MEASURED}
-          {meta.facts ? ` · analyzer v${meta.facts.analyzerVersion}` : ""}
+          {analysis.readingFile
+            ? "reading the file in this browser — nothing is uploaded"
+            : analysis.waitingForServer
+            ? "waiting for the server to wake — it sleeps when idle, and this starts by itself the moment it answers"
+            : `${analysis.progress?.currentStep ?? "queued"} · ${total > 0 ? formatMs(total) : NOT_MEASURED}${
+                meta.facts ? ` · analyzer v${meta.facts.analyzerVersion}` : ""
+              }`}
         </p>
       </div>
 
@@ -330,6 +413,34 @@ export function ResolvingStep({ analysis, meta }: { analysis: AnalysisState; met
         ))}
       </ol>
     </>
+  );
+}
+
+/**
+ * THE MAP IS HERE; THE AI IS STILL COMING. Shown above the tabs while the result is the preview.
+ * Each part is reported from its own live stage event, so "done" means the stage said so.
+ */
+export function AiProgressStrip({ analysis }: { analysis: AnalysisState }) {
+  const part = (stage: string, label: string) => {
+    const status = analysis.events.get(stage)?.status;
+    const mark = status === "completed" ? "✓" : status === "failed" ? "✕" : status === "skipped" ? "–" : "…";
+    return (
+      <span className="ai-progress-part" data-status={status ?? "running"} key={stage}>
+        {label} {mark}
+      </span>
+    );
+  };
+  return (
+    <div className="banner ai-progress" data-tone="info" role="status" aria-live="polite">
+      <span className="banner-mark ai-progress-pulse" aria-hidden="true">
+        ◐
+      </span>
+      <span>Map ready. The AI parts are still being built and appear here by themselves when they finish.</span>
+      <span className="ai-progress-parts">
+        {part("synthesize", "guide")}
+        {part("rag", "Q&A index")}
+      </span>
+    </div>
   );
 }
 

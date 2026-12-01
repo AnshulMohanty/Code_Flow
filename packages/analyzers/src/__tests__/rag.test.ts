@@ -16,7 +16,8 @@ import {
   type ChunkTextStore,
   type VectorStore,
 } from "@codeflow/retrieval";
-import { capChunkPlan, createRagStage } from "../stages/rag.js";
+import { capChunkPlan, createRagStage, defaultEmbedRetryDelayMs, forEachBatchStopOnError } from "../stages/rag.js";
+import { ProviderHttpError } from "../util/providerError.js";
 import { createSynthesizeStage } from "../stages/synthesize.js";
 import { createIngestStage, type RepoCloner } from "../stages/ingest.js";
 import { runPipeline, type CachedAnalysisLookup } from "../pipeline/orchestrator.js";
@@ -199,10 +200,19 @@ async function runRag(
   ctx: PipelineContext,
   readFile: ReturnType<typeof fakeReadFile>,
   client: EmbeddingClient,
-  overrides: { maxAttempts?: number; maxChunkTokens?: number; windowLines?: number; maxChunks?: number; embeddingCache?: boolean } = {},
+  overrides: {
+    maxAttempts?: number;
+    maxChunkTokens?: number;
+    windowLines?: number;
+    maxChunks?: number;
+    embeddingCache?: boolean;
+    embedConcurrency?: number;
+    retryDelayMs?: (attempt: number, error: unknown) => number;
+  } = {},
 ) {
   const stores = storesFor(client);
-  const stage = createRagStage({ client, ...stores, readFile, now: () => 1000, ...overrides });
+  // No backoff sleeps unless a test asks for them: the suite must not get slower for the retry fix.
+  const stage = createRagStage({ client, ...stores, readFile, now: () => 1000, retryDelayMs: () => 0, ...overrides });
   const run = await stage.run(input, ctx);
   return { ...run, ...stores };
 }
@@ -497,6 +507,254 @@ describe("rag — embedding-API failure → transient retry → throw", () => {
   });
 });
 
+// --- Concurrent embedding batches + backoff (2026-12-01) ----------------------
+
+/** A README long enough that `windowLines: 1` plans more than one 128-text embedding batch. */
+const LONG_DOC_LINES = 400;
+const LONG_README = Array.from({ length: LONG_DOC_LINES }, (_, i) => `line ${i + 1} of the long readme`).join("\n");
+
+/**
+ * The deterministic mock, slowed down per call so batches finish OUT of order (the first call is the
+ * slowest), and instrumented to report how many calls were ever in flight at once.
+ */
+function slowEmbedClient(opts: { delays?: (call: number) => number; failOnCall?: number; failWith?: () => Error } = {}) {
+  const inner = mockEmbedClient();
+  let inFlight = 0;
+  const stats = { calls: 0, maxInFlight: 0, started: [] as number[] };
+  const client: EmbeddingClient = {
+    provider: inner.provider,
+    model: inner.model,
+    dimension: inner.dimension,
+    async embed(request) {
+      const call = ++stats.calls;
+      stats.started.push(call);
+      inFlight += 1;
+      stats.maxInFlight = Math.max(stats.maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, opts.delays ? opts.delays(call) : 0));
+        if (opts.failOnCall === call) throw (opts.failWith ?? (() => new Error("provider down")))();
+        return await inner.embed(request);
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+  return { client, stats };
+}
+
+/** Run the stage with the long README and capture every vector the store received, by chunk id. */
+async function runLongDoc(client: EmbeddingClient, overrides: Parameters<typeof runRag>[3] = {}, budget?: SpyBudget) {
+  const { ctx } = ctxFor({ budget });
+  const stores = storesFor(client);
+  const vectorsById = new Map<string, number[]>();
+  const upsert = stores.vectorStore.upsert.bind(stores.vectorStore);
+  stores.vectorStore.upsert = async (namespace, records) => {
+    for (const record of records) vectorsById.set(record.id, [...record.vector]);
+    return upsert(namespace, records);
+  };
+  const stage = createRagStage({
+    client,
+    ...stores,
+    readFile: fakeReadFile({ "README.md": LONG_README }),
+    now: () => 1000,
+    windowLines: 1,
+    retryDelayMs: () => 0,
+    ...overrides,
+  });
+  const run = await stage.run(input, ctx);
+  return { ...run, vectorsById };
+}
+
+describe("rag — embedding batches run concurrently, bounded", () => {
+  it("never has more batches in flight than the limit, and stores every vector against its own chunk", async () => {
+    // First call slowest, so completion order is the reverse of start order.
+    const concurrent = slowEmbedClient({ delays: (call) => (call === 1 ? 40 : 5) });
+    const sequential = slowEmbedClient();
+
+    const parallelRun = await runLongDoc(concurrent.client, { embedConcurrency: 2 });
+    const serialRun = await runLongDoc(sequential.client, { embedConcurrency: 1 });
+
+    expect(concurrent.stats.calls).toBeGreaterThanOrEqual(4); // > 400 chunks at 128 per batch
+    expect(concurrent.stats.maxInFlight).toBe(2);
+    expect(sequential.stats.maxInFlight).toBe(1);
+    // Same chunks, same vectors, whatever order the batches finished in.
+    expect(parallelRun.vectorsById.size).toBe(serialRun.vectorsById.size);
+    expect([...parallelRun.vectorsById.entries()].sort()).toEqual([...serialRun.vectorsById.entries()].sort());
+    expect(JSON.stringify(parallelRun.partial.aiRag)).toBe(JSON.stringify(serialRun.partial.aiRag));
+  });
+
+  it("defaults to 3 in flight and treats 0 / negative as 1", async () => {
+    const byDefault = slowEmbedClient({ delays: () => 5 });
+    await runLongDoc(byDefault.client);
+    expect(byDefault.stats.maxInFlight).toBe(3);
+
+    const zero = slowEmbedClient({ delays: () => 5 });
+    await runLongDoc(zero.client, { embedConcurrency: 0 });
+    expect(zero.stats.maxInFlight).toBe(1);
+  });
+
+  it("records the budget once per batch, measured", async () => {
+    const budget = spyBudget(true);
+    const { client, stats } = slowEmbedClient({ delays: () => 2 });
+    await runLongDoc(client, { embedConcurrency: 3 }, budget);
+    expect(budget.records).toHaveLength(stats.calls);
+    expect(budget.usages.every((usage) => usage.measured)).toBe(true);
+  });
+
+  it("starts no new batch after one fails, finishes the one in flight, and throws the first error", async () => {
+    const budget = spyBudget(true);
+    // Call 1 fails at once (non-retryable); call 2 is in flight and completes.
+    const { client, stats } = slowEmbedClient({
+      delays: (call) => (call === 1 ? 0 : 20),
+      failOnCall: 1,
+      failWith: () => new ProviderHttpError("OpenAI embeddings", 400, "bad input"),
+    });
+    await expect(runLongDoc(client, { embedConcurrency: 2 }, budget)).rejects.toThrow(/API error 400/);
+    expect(stats.calls).toBe(2); // 4+ batches planned; only the two already started were ever sent
+    expect(budget.records).toHaveLength(1); // the in-flight batch's spend still reached the budget
+  });
+});
+
+describe("forEachBatchStopOnError", () => {
+  it("rethrows the FIRST error even when a later in-flight call also fails", async () => {
+    const order: number[] = [];
+    await expect(
+      forEachBatchStopOnError([0, 1, 2, 3, 4], 2, async (item) => {
+        order.push(item);
+        await new Promise((resolve) => setTimeout(resolve, item === 0 ? 0 : 10));
+        throw new Error(`failed ${item}`);
+      }),
+    ).rejects.toThrow("failed 0");
+    expect(order).toEqual([0, 1]);
+  });
+
+  it("does nothing for an empty list", async () => {
+    const fn = vi.fn(async () => {});
+    await forEachBatchStopOnError([], 3, fn);
+    expect(fn).not.toHaveBeenCalled();
+  });
+});
+
+describe("rag — retry backoff", () => {
+  it("waits the injected delay between attempts, with the attempt number and the error", async () => {
+    let calls = 0;
+    const failing: EmbeddingClient = {
+      provider: "voyage",
+      model: "mock-embed",
+      dimension: 4,
+      async embed() {
+        calls += 1;
+        throw new Error("voyage down");
+      },
+    };
+    const retryDelayMs = vi.fn((_attempt: number, _error: unknown) => 25);
+    const { ctx, readFile } = ctxFor();
+    const started = Date.now();
+    await expect(runRag(ctx, readFile, failing, { maxAttempts: 3, retryDelayMs })).rejects.toThrow(
+      /embedding failed after 3 attempts/,
+    );
+    expect(calls).toBe(3);
+    expect(retryDelayMs.mock.calls.map(([attempt]) => attempt)).toEqual([1, 2]); // no wait after the last
+    expect((retryDelayMs.mock.calls[0][1] as Error).message).toBe("voyage down");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(45); // two real waits of 25 ms
+  });
+
+  it("does not wait at all for a rejected (non-retryable) call", async () => {
+    const failing: EmbeddingClient = {
+      provider: "voyage",
+      model: "mock-embed",
+      dimension: 4,
+      async embed() {
+        throw new ProviderHttpError("Voyage", 401, "bad key");
+      },
+    };
+    const retryDelayMs = vi.fn(() => 10_000);
+    const { ctx, readFile } = ctxFor();
+    await expect(runRag(ctx, readFile, failing, { retryDelayMs })).rejects.toThrow(/after 1 attempt:/);
+    expect(retryDelayMs).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting and retrying when the run is cancelled", async () => {
+    let calls = 0;
+    const controller = new AbortController();
+    const failing: EmbeddingClient = {
+      provider: "voyage",
+      model: "mock-embed",
+      dimension: 4,
+      async embed() {
+        calls += 1;
+        setTimeout(() => controller.abort(), 5);
+        throw new Error("voyage down");
+      },
+    };
+    const { ctx, readFile } = ctxFor();
+    const cancellable = { ...ctx, signal: controller.signal };
+    const started = Date.now();
+    await expect(runRag(cancellable, readFile, failing, { maxAttempts: 3, retryDelayMs: () => 10_000 })).rejects.toThrow(
+      /after 1 attempt/,
+    );
+    expect(calls).toBe(1);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("defaultEmbedRetryDelayMs", () => {
+  const mid = () => 0.5; // the centre of the jitter band ⇒ the plain backoff
+
+  it("backs off 1 s, 2 s, 4 s … up to 20 s", () => {
+    expect(defaultEmbedRetryDelayMs(1, new Error("x"), mid)).toBe(1000);
+    expect(defaultEmbedRetryDelayMs(2, new Error("x"), mid)).toBe(2000);
+    expect(defaultEmbedRetryDelayMs(3, new Error("x"), mid)).toBe(4000);
+    expect(defaultEmbedRetryDelayMs(10, new Error("x"), mid)).toBe(20_000);
+  });
+
+  it("jitters ±25% so batches that failed together do not retry together", () => {
+    expect(defaultEmbedRetryDelayMs(1, new Error("x"), () => 0)).toBe(750);
+    expect(defaultEmbedRetryDelayMs(1, new Error("x"), () => 1)).toBe(1250);
+  });
+
+  it("never waits less than the provider asked, and never more than the cap", () => {
+    const asked = (ms: number) => new ProviderHttpError("OpenAI embeddings", 429, "slow down", { retryAfterMs: ms });
+    expect(defaultEmbedRetryDelayMs(1, asked(5_000), mid)).toBe(5_000);
+    expect(defaultEmbedRetryDelayMs(3, asked(100), mid)).toBe(4_000); // the backoff is already longer
+    expect(defaultEmbedRetryDelayMs(1, asked(60_000), mid)).toBe(20_000);
+  });
+});
+
+// --- Binary files are never chunked (2026-12-01) ------------------------------
+
+describe("rag — binary files", () => {
+  it("skips a docs-role file containing a NUL byte without failing, and still chunks real docs", async () => {
+    const png = "\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000";
+    const withImage: RepoStructure = {
+      ...structure,
+      fileCount: structure.fileCount + 1,
+      files: [...structure.files, { path: "docs/_static/logo.png", ext: ".png", role: "docs", language: "Unknown", sizeBytes: 16 }],
+    };
+    const warnings: Array<{ message: string; meta: unknown }> = [];
+    const { ctx } = ctxFor({ structure: withImage, graphIds: [...GRAPH_NODE_IDS, "docs/_static/logo.png"] });
+    const logged = { ...ctx, logger: { ...ctx.logger, warn: (message: string, meta?: unknown) => warnings.push({ message, meta }) } };
+    const client = mockEmbedClient();
+    const { partial } = await runRag(logged, fakeReadFile({ "docs/_static/logo.png": png }), client);
+
+    const fileIds = new Set(partial.aiRag!.chunks.map((chunk) => chunk.fileId));
+    expect(fileIds.has("docs/_static/logo.png")).toBe(false);
+    expect(fileIds.has("README.md")).toBe(true); // a normal docs file is still chunked
+    expect(fileIds.has("src/a.ts")).toBe(true);
+    expect(client.calls.flatMap((call) => call.texts).some((text) => text.includes("\u0000"))).toBe(false);
+    const note = warnings.find((warning) => warning.message.includes("binary"));
+    expect(note?.meta).toEqual({ count: 1, files: ["docs/_static/logo.png"] });
+  });
+
+  it("skips a source-role file containing a NUL byte too", async () => {
+    const { ctx } = ctxFor();
+    const { partial } = await runRag(ctx, fakeReadFile({ "src/a.ts": "export const a = 1;\u0000\n" }), mockEmbedClient());
+    const fileIds = new Set(partial.aiRag!.chunks.map((chunk) => chunk.fileId));
+    expect(fileIds.has("src/a.ts")).toBe(false);
+    expect(fileIds.has("README.md")).toBe(true);
+  });
+});
+
 describe("rag — determinism", () => {
   it("run twice → byte-identical Rag (plan, ordering, vectors)", async () => {
     const a = await runRag(ctxFor().ctx, fakeReadFile(), mockEmbedClient());
@@ -592,7 +850,14 @@ describe("rag — AI error contract (via orchestrator)", () => {
     const ingest = createIngestStage({ cloner, now: () => 1 });
     const synth = createSynthesizeStage({ client: goodLlm(), now: () => 1 });
     const failing: EmbeddingClient = { provider: "voyage", model: "mock-embed", dimension: 4, async embed() { throw new Error("voyage down"); } };
-    const rag = createRagStage({ client: failing, ...storesFor(failing), readFile: fakeReadFile(), now: () => 1, maxAttempts: 2 });
+    const rag = createRagStage({
+      client: failing,
+      ...storesFor(failing),
+      readFile: fakeReadFile(),
+      now: () => 1,
+      maxAttempts: 2,
+      retryDelayMs: () => 0,
+    });
 
     const { result } = await runPipeline([ingest, struct.stage, inv.stage, connect.stage, synth, rag], input, { now: makeClock() });
 
@@ -726,7 +991,7 @@ describe("rag — SPECULATIVE chunk plan (V3-P5 task 1, wired V3-FINAL)", () => 
     const ingest = createIngestStage({ cloner, now: () => 1 });
     const synth = createSynthesizeStage({ client: goodLlm(), now: () => 1 });
     const readFile = fakeReadFile();
-    const rag = createRagStage({ client: embed, ...storesFor(embed), readFile, now: () => 1 });
+    const rag = createRagStage({ client: embed, ...storesFor(embed), readFile, now: () => 1, retryDelayMs: () => 0 });
     return { stages: [ingest, struct.stage, inv.stage, connect.stage, synth, rag], readFile };
   }
 
@@ -794,7 +1059,7 @@ describe("rag — SPECULATIVE chunk plan (V3-P5 task 1, wired V3-FINAL)", () => 
     const { stages } = realStages(failing);
     const { result } = await runPipeline(stages, input, { now: makeClock(), cache });
     expect(result.pipeline?.status).toBe("partial");
-    expect(await cache.get("rag/v2/sha-1")).not.toBeNull();
+    expect(await cache.get("rag/v3/sha-1")).not.toBeNull();
   });
 
   it("declares NOTHING when there is no working tree — a no-clone retry has nothing to prefetch", async () => {

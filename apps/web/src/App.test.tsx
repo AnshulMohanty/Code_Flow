@@ -65,7 +65,7 @@ function stubFetch(routes: Record<string, unknown>, options: { metaFails?: boole
  * Fill the repo field and click Analyze — AFTER waiting for the button to enable.
  *
  * Analysing a fresh repository needs the API and the queue, so the button is disabled and reads
- * "Warming up…" until wake-on-visit's `GET /health` answers (see lib/useWake.ts). Waiting for it is
+ * "Waking up…" until wake-on-visit's `GET /health` answers (see lib/useWake.ts). Waiting for it is
  * exactly what a real visitor does, so the tests do it rather than reaching past the gate — a test
  * that clicked a disabled button would be asserting against a UI nobody can drive.
  */
@@ -358,7 +358,7 @@ describe("the workbench entry step", () => {
     await waitFor(() => expect(screen.getByText(/acme\/indexed-repo/)).toBeInTheDocument());
   });
 
-  it("says NOTHING YET rather than showing well-known repositories as if they were history", async () => {
+  it("never shows well-known repositories as history, and never calls the demos analysed when they are not", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
@@ -367,7 +367,29 @@ describe("the workbench entry step", () => {
     );
     window.location.hash = "workbench";
     render(<App />);
-    await waitFor(() => expect(screen.getByText(/has not analysed a repository/i)).toBeInTheDocument());
+    // Labelled as demos — not "already analysed" (this server has stored nothing) and not history.
+    await waitFor(() => expect(screen.getByText(/^demos:$/i)).toBeInTheDocument());
+    expect(screen.queryByText(/already analysed/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/also analysed here/i)).not.toBeInTheDocument();
+  });
+
+  it("says the demos are already analysed when this server has them, and lists other repositories once each", async () => {
+    const indexed = [
+      { analysisId: "a1", repoFullName: "expressjs/express", commitSha: "43fca52d28a422c8be48fd489cbd4f2d6152bab6", fileCount: 216, completedAt: "2026-11-25T18:35:06.966Z", runMode: "full" },
+      { analysisId: "a2", repoFullName: "acme/widgets", commitSha: "1111111111111111111111111111111111111111", fileCount: 9, completedAt: "2026-11-26T10:00:00.000Z" },
+      { analysisId: "a3", repoFullName: "acme/widgets", commitSha: "2222222222222222222222222222222222222222", fileCount: 9, completedAt: "2026-11-25T10:00:00.000Z" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ ...META, indexed }), { status: 200, headers: { "content-type": "application/json" } }),
+      ),
+    );
+    window.location.hash = "workbench";
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/demos — already analysed/i)).toBeInTheDocument());
+    expect(screen.getByText(/also analysed here/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "acme/widgets" })).toHaveLength(1);
   });
 });
 

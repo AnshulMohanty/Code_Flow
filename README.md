@@ -20,9 +20,10 @@ with no key.
      commit. Drop it at docs/demo.gif and uncomment. -->
 <!-- ![CodeFlow analysing a repository](docs/demo.gif) -->
 
-<!-- TODO(deploy): nothing is deployed yet. DESIGN.md §3.5 is the runbook;
-     render.yaml (paid) and render.free.yaml (free tier) are the blueprints.
-     **Live demo:** _not deployed_ -->
+**[Live demo →](https://code-flow-1.onrender.com)** · four demo repositories are already analysed, so they open
+straight away · Map only is free · the free server sleeps when idle, so the first visit wakes it
+
+<!-- Hosting: Render free plan (render.free.yaml mirrors it; DESIGN.md §3.5 is the runbook). -->
 
 </div>
 
@@ -74,6 +75,23 @@ happens — that turns source into a map you can interrogate.
 Stages 1–6 are deterministic and always run. 7 and 8 register only when the matching provider key
 is configured; without one the run completes as `deterministic-only` and **says so** rather than
 sitting at "pending" forever.
+
+The map shows as soon as stages 1–6 finish, while 7 and 8 are still running; answers stream in as
+the agent works (its steps, then the text, then each citation once it resolves). A repository larger
+than the hosted cap opens from the CLI instead: `codeflow-local analyze . --out result.json`, then
+"open result.json" in the workbench — read in your browser, never uploaded.
+
+### The website, measured
+
+`scripts/web-perf.mjs` drives Chrome on a throttled phone profile (4× CPU, slow 4G) and a laptop
+profile; method and raw runs in [docs/perf](docs/perf/README.md).
+
+| | Measured (2026-12-01) |
+|---|---|
+| Landing layout shift (CLS) | 0.302 → **0.001** |
+| Landing first paint, phone / laptop | 1.75 s / 0.29 s |
+| Kubernetes in the workbench (26,727 modules) | 892 page elements (107,684 without list virtualization) |
+| Slowest interaction there, phone CPU | 72 ms (filter); tab switch 352 → 40 ms |
 
 ### The one claim worth checking
 

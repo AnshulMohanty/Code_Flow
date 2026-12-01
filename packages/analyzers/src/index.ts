@@ -146,6 +146,7 @@ export {
   createAnthropicClient,
   createGeminiClient,
   createOpenAiClient,
+  readOpenAiStream,
   type LlmClient,
   type LlmProvider,
   type LlmCompletionRequest,

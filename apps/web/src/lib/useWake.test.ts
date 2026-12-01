@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWake, WAKE_BACKOFF_MS } from "./useWake";
 
@@ -54,6 +55,17 @@ describe("useWake — a visitor wakes the backend; nothing on a schedule does", 
     expect(result.current.reachable).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(String(fetchImpl.mock.calls[0]?.[0])).toBe("http://api.test/health");
+  });
+
+  it("still wakes under StrictMode's mount → cleanup → mount, with ONE request (the `pnpm dev` bug)", async () => {
+    const fetchImpl = vi.fn(async (_input?: RequestInfo | URL) => new Response("{}", { status: 200 }));
+    const { result } = renderHook(
+      () => useWake({ fetchImpl: fetchImpl as unknown as typeof fetch, baseUrl: "http://api.test" }),
+      { wrapper: StrictMode },
+    );
+    await tick(0);
+    expect(result.current.status).toBe("ready");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it("STOPS after /health responds — an idle open tab sends nothing further", async () => {

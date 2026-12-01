@@ -11,6 +11,7 @@ import type { AnalysisResult, BudgetHandle } from "@codeflow/shared-types";
 import { emptySession, type ResolvedEntity, type SessionMemory } from "@codeflow/memory";
 import {
   type AgentAnswer,
+  type AgentStreamEvent,
   type AgentStopReason,
   type AgentTool,
   type AgentTrace,
@@ -21,6 +22,7 @@ import {
 import { meterContext, sumContext } from "./contextMeter.js";
 import { parseAgentAction } from "./parseAction.js";
 import { curateTools, emptyUsageState, recordToolOutcome, type ToolUsageState } from "./toolRouter.js";
+import { createTurnStreamer } from "./answerStream.js";
 
 /**
  * THE BOUNDED MULTI-TURN Q&A AGENT (V3-P3 task 1).
@@ -68,6 +70,12 @@ export interface AskAgentDeps {
   maxToolResultChars?: number;
   /** Max output tokens per turn. */
   maxTokens?: number;
+  /**
+   * STREAMING (2026-12-01): called with each step, each piece of the answer's prose, each cited
+   * chunk that resolves, and finally the grounded answer (see `AgentStreamEvent`). Omitted ⇒ the
+   * agent runs exactly as before. A listener that throws is ignored; it can never break an answer.
+   */
+  onEvent?: (event: AgentStreamEvent) => void;
 }
 
 const SYSTEM_PROMPT =
@@ -116,6 +124,18 @@ export async function askAgent(deps: AskAgentDeps): Promise<AgentAnswer> {
   let stopReason: AgentStopReason = "turn-limit";
   let finalAnswer: { answer: string; answered: boolean; citedChunkIds: string[]; citedFileIds: string[] } | null = null;
   const totalUsage = { inputTokens: 0, outputTokens: 0, measured: true };
+
+  // STREAMING. `emit` swallows listener errors (a UI bug must never cost an answer), and
+  // `streamedCoords` applies the final grounding's dedupe to the chips a client sees early.
+  const emit = (event: AgentStreamEvent) => {
+    if (!deps.onEvent) return;
+    try {
+      deps.onEvent(event);
+    } catch {
+      // Ignored by contract — see AskAgentDeps.onEvent.
+    }
+  };
+  const streamedCoords = new Set<string>();
 
   for (let turn = 1; turn <= maxTurns; turn++) {
     // The FINAL turn, and any turn after the tool budget is spent, offers no tools and demands an
@@ -166,6 +186,23 @@ export async function askAgent(deps: AskAgentDeps): Promise<AgentAnswer> {
       break;
     }
 
+    // Only an ANSWER turn's prose and citations are streamed; a tool turn's JSON is held and dropped
+    // unseen (createTurnStreamer). A cited id becomes a chip only if it resolves against this
+    // session's evidence — the same check the final grounding makes — so nothing fabricated shows.
+    const streamer = deps.onEvent
+      ? createTurnStreamer({
+          onText: (text) => emit({ type: "delta", text }),
+          onCitedChunkId: (id) => {
+            const chunk = seenChunks.get(id);
+            if (!chunk) return;
+            const key = `${chunk.fileId}#${chunk.startLine}-${chunk.endLine}`;
+            if (streamedCoords.has(key)) return;
+            streamedCoords.add(key);
+            emit({ type: "citation", citation: { fileId: chunk.fileId, startLine: chunk.startLine, endLine: chunk.endLine } });
+          },
+        })
+      : null;
+
     let completionText: string;
     let turnUsage: AgentTurnTrace["usage"];
     try {
@@ -175,6 +212,7 @@ export async function askAgent(deps: AskAgentDeps): Promise<AgentAnswer> {
         prompt,
         temperature: 0,
         ...(deps.maxTokens !== undefined ? { maxTokens: deps.maxTokens } : {}),
+        ...(streamer ? { onTextDelta: (delta: string) => streamer.push(delta) } : {}),
       });
       completionText = completed.text;
       turnUsage = {
@@ -196,6 +234,12 @@ export async function askAgent(deps: AskAgentDeps): Promise<AgentAnswer> {
     }
 
     const action = parseAgentAction(completionText);
+    // Text was shown but this turn is not the answer (it did not parse, so it will be retried):
+    // take it back, or the retry's text would be appended to a draft that was never the answer.
+    if (streamer?.shown && action.kind !== "answer") {
+      emit({ type: "reset" });
+      streamedCoords.clear();
+    }
     const trace: AgentTurnTrace = {
       turn,
       offeredTools: curated.tools.map((tool) => tool.id),
@@ -273,6 +317,7 @@ export async function askAgent(deps: AskAgentDeps): Promise<AgentAnswer> {
     trace.toolEmpty = outcome.empty === true;
     if (outcome.error) trace.toolError = outcome.error;
     turnTraces.push(trace);
+    emit({ type: "step", tool: tool.id, summary: stepSummary(tool.id, action.args, outcome) });
 
     if (toolCalls >= maxToolCalls && turn < maxTurns) {
       transcript.push("(tool budget spent — answer from what you have on the next turn, or set answered:false.)");
@@ -291,13 +336,43 @@ export async function askAgent(deps: AskAgentDeps): Promise<AgentAnswer> {
     totalUsage,
   };
 
-  return ground({
+  const answer = ground({
     action: finalAnswer,
     seenChunks,
     seenFileIds,
     priorChunkIds,
     trace,
   });
+  emit({ type: "final", answer });
+  return answer;
+}
+
+/**
+ * One short line per tool call for a streaming client: the tool, its main argument and what came
+ * back — never the retrieved text itself. e.g. `search_code "auth middleware" → 6 chunks`.
+ */
+export function stepSummary(toolId: string, args: unknown, outcome: ToolResult): string {
+  let subject: string | null = null;
+  if (args && typeof args === "object") {
+    for (const value of Object.values(args as Record<string, unknown>)) {
+      if (typeof value === "string" && value.trim()) {
+        const flat = value.trim().replace(/\s+/g, " ");
+        subject = flat.length > 48 ? `${flat.slice(0, 47)}…` : flat;
+        break;
+      }
+    }
+  }
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const result = outcome.error
+    ? "failed"
+    : outcome.chunks?.length
+      ? plural(outcome.chunks.length, "chunk")
+      : outcome.fileIds?.length
+        ? plural(outcome.fileIds.length, "file")
+        : outcome.empty
+          ? "nothing found"
+          : "done";
+  return `${subject ? `${toolId} "${subject}"` : toolId} → ${result}`;
 }
 
 // -- Grounding ------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import type { AnalysisResult } from "@codeflow/shared-types";
+import { ModuleList } from "../components/ModuleList";
 import { useMemo, useState } from "react";
 import {
   assignLanes,
@@ -52,6 +53,10 @@ export function TabImpact({ result, graph, selectedId, onSelect }: TabImpactProp
   };
 
   const adjacency = useMemo(() => buildAdjacency(graph), [graph]);
+  const byCentrality = useMemo(
+    () => [...graph.nodes].sort((a, b) => b.centrality - a.centrality || a.id.localeCompare(b.id)),
+    [graph],
+  );
   const lanes = useMemo(
     () =>
       assignLanes(
@@ -102,23 +107,8 @@ export function TabImpact({ result, graph, selectedId, onSelect }: TabImpactProp
       <div className="impact">
         <div className="explore-col">
           <p className="panel-label">Pick a module ./</p>
-          <div className="mod-list">
-            {[...graph.nodes]
-              .sort((a, b) => b.centrality - a.centrality || a.id.localeCompare(b.id))
-              .slice(0, 80)
-              .map((node) => (
-                <button
-                  type="button"
-                  key={node.id}
-                  className="mod-row"
-                  aria-pressed={node.id === active}
-                  onClick={() => onSelect(node.id)}
-                  title={node.id}
-                >
-                  <span className="mod-name">{moduleLabel(node.id)}</span>
-                </button>
-              ))}
-          </div>
+          {/* Every module, most central first, searchable and virtualized (was the top 80). */}
+          <ModuleList items={byCentrality} selectedId={active} onSelect={onSelect} />
         </div>
 
         <div className="explore-col">

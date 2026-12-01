@@ -14,6 +14,7 @@ import {
   createWhatChangedTool,
   entitiesFrom,
   type AgentAnswer,
+  type AgentStreamEvent,
 } from "@codeflow/agents";
 import { createHash } from "node:crypto";
 import { RAG_TOP_K } from "@codeflow/config";
@@ -46,6 +47,11 @@ export type AskHandler = (input: {
   sessionId?: string;
   /** The stored analysis' id — scopes a session so it cannot mix two repositories. */
   analysisId?: string;
+  /**
+   * Streaming listener (2026-12-01). The agent path reports steps, prose and resolved citations as
+   * they happen; a cache hit and the single-shot fallback report nothing and just return.
+   */
+  onEvent?: (event: AgentStreamEvent) => void;
 }) => Promise<RagAnswer | AgentAnswer>;
 
 let testOverride: AskHandler | null = null;
@@ -325,7 +331,7 @@ function createInMemoryCache(): AnalysisCacheHandle {
  * apply — the first two inside `search_code`, the last two around every turn.
  */
 function createProductionAskHandler(): AskHandler {
-  return async ({ result, question, sessionId, analysisId }) => {
+  return async ({ result, question, sessionId, analysisId, onEvent }) => {
     // Resolved per call rather than captured at construction: the Redis connection is async, and
     // the handler is built synchronously at first use. Memoized inside, so this is one await.
     const cache = await resolveAnswerCache();
@@ -388,6 +394,7 @@ function createProductionAskHandler(): AskHandler {
         budget,
         tools: [...createGraphTools(), searchTool, createWhatChangedTool({ store: await resolveRepoStore() })],
         ...(memory ? { memory } : {}),
+        ...(onEvent ? { onEvent } : {}),
       }));
     // Only an ANSWERED result is cached: a refusal may be a transient miss, and caching it would
     // repeat the refusal for a week after the cause went away.

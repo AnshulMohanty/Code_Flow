@@ -42,6 +42,7 @@ import {
 } from "@codeflow/observability";
 import type { ChunkTextStore, VectorStore } from "@codeflow/retrieval";
 import type { WorkerAnalysisService } from "../services/workerAnalysisService.js";
+import { slimPreviewResult, type AnalysisPreviewStore } from "../services/analysisPreviewStore.js";
 
 export interface PipelineJobDependencies {
   service: WorkerAnalysisService;
@@ -60,6 +61,8 @@ export interface PipelineJobDependencies {
   maxRepoBytes?: number;
   /** Q&A index chunk cap (MAX_INDEX_CHUNKS). Unset ⇒ no cap. */
   maxIndexChunks?: number;
+  /** Embedding batches in flight at once (EMBEDDING_CONCURRENCY). Unset ⇒ the RAG stage's default (3). */
+  embeddingConcurrency?: number;
   /** false ⇒ skip the per-chunk embedding cache (EMBEDDING_CACHE=false). Default true. */
   embeddingCache?: boolean;
   /** Guard 5 — global daily LLM-spend ceiling, passed to the AI stages via ctx.budget. */
@@ -69,6 +72,12 @@ export interface PipelineJobDependencies {
   eventLog?: EventLogStore;
   /** Optional cleanup of the cloned working tree once the run finishes. */
   cleanupRepo?: (repoPath: string) => Promise<void>;
+  /**
+   * Where the MAP PREVIEW goes (2026-12-01): the result as soon as the deterministic stages finish,
+   * while the AI stages still run, so the website can draw the map early (see analysisPreviewStore).
+   * Saved best-effort, deleted when the job ends. Omitted ⇒ no preview.
+   */
+  previewStore?: AnalysisPreviewStore;
   /** LLM client for the Synthesize (AI) stage. When absent, Synthesize is NOT registered
    *  and the pipeline runs deterministic-only (no API key configured ⇒ no AI stage). */
   synthesisClient?: LlmClient;
@@ -282,6 +291,21 @@ export async function runAnalysisJob(
   /** Open stage spans, so the emitter can close the right one. */
   const stageSpans = new Map<string, ReturnType<typeof runSpan.child>>();
 
+  // MAP PREVIEW. The orchestrator calls this once, when the map is complete and an AI stage is still
+  // running (never for a map-only run or a cache hit). The save is best-effort and never awaited by
+  // the run; it is remembered so the cleanup in `finally` runs after it, not racing it.
+  const preview: { saving: Promise<void> | null } = { saving: null };
+  const previewStore = deps.previewStore;
+  const onDeterministicReady = previewStore
+    ? (result: AnalysisResult): void => {
+        preview.saving = previewStore.save(payload.jobId, slimPreviewResult(result)).catch((error: unknown) => {
+          console.warn(
+            `[worker] map preview not saved for job ${payload.jobId} (non-fatal): ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      }
+    : undefined;
+
   /**
    * Close the run span and hand the trace on. Idempotent, and it NEVER throws: an observability
    * layer that can fail the run it observes is worse than none, and it would fail in exactly the
@@ -361,6 +385,7 @@ export async function runAnalysisJob(
           textStore: deps.textStore,
           readFile: deps.readFile,
           ...(deps.maxIndexChunks ? { maxChunks: deps.maxIndexChunks } : {}),
+          ...(deps.embeddingConcurrency ? { embedConcurrency: deps.embeddingConcurrency } : {}),
           ...(deps.embeddingCache === false ? { embeddingCache: false } : {}),
           now,
         }),
@@ -426,6 +451,7 @@ export async function runAnalysisJob(
       now,
       ...(deps.parallelStages ? { schedule: "layered" as const } : {}),
       speculate: deps.speculativePrefetch === true,
+      ...(onDeterministicReady ? { onDeterministicReady } : {}),
     });
 
     // Speculation onto the run SPAN, so the hit rate is queryable in the trace rather than only
@@ -558,6 +584,17 @@ export async function runAnalysisJob(
     await deps.publisher.publishDone(payload.jobId, "failed");
     throw error;
   } finally {
+    // The final result (or the failure) supersedes the preview. After `done` was published, so the
+    // client is never kept waiting on it; only when a save was started, so a map-only run or a cache
+    // hit costs no extra round trip. The TTL index removes any preview this misses.
+    if (preview.saving && previewStore) {
+      await preview.saving;
+      await previewStore.remove(payload.jobId).catch((error: unknown) => {
+        console.warn(
+          `[worker] map preview not deleted for job ${payload.jobId} (non-fatal; it expires): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }
     if (clonedPath && deps.cleanupRepo) {
       await deps.cleanupRepo(clonedPath).catch(() => undefined);
     }

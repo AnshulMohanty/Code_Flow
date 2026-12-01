@@ -8,7 +8,7 @@ import {
   assignLanes,
   buildAdjacency,
   classifyEdges,
-  hopTieredDependents,
+  downstreamCount,
   type ContainerLane,
   type LaneMatch,
 } from "../lib/architecture";
@@ -95,7 +95,7 @@ export function TabSystem({ result, graph, selectedId, onSelect, onOpenImpact }:
     const downstream = (fileId: string) => {
       let value = cache.get(fileId);
       if (value === undefined) {
-        value = hopTieredDependents(adjacency, fileId).total;
+        value = downstreamCount(adjacency, fileId);
         cache.set(fileId, value);
       }
       return value;
@@ -424,7 +424,10 @@ function SystemBoard({
                     ↯{count(box.downstream)}
                   </span>
                 </span>
-                <span className="sysmap-box-sub">{box.id}</span>
+                {/* The box clips from the LEFT (direction: rtl keeps the file name visible); the LRM marks
+                    keep the path itself left-to-right, or a leading dot jumps to the end
+                    (`.github/ci.yml` rendered as `github/ci.yml.`). */}
+                <span className="sysmap-box-sub">{`\u200E${box.id}\u200E`}</span>
               </button>
             );
           })}

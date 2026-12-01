@@ -10,6 +10,7 @@ import type { RepoCloner } from "@codeflow/analyzers";
 import type { TraceReport } from "@codeflow/observability";
 import { runAnalysisJob } from "./pipelineJobProcessor.js";
 import type { SavedWorkerAnalysis, WorkerAnalysisService, WorkerJobPatch } from "../services/workerAnalysisService.js";
+import { slimPreviewResult, type AnalysisPreviewResult, type AnalysisPreviewStore } from "../services/analysisPreviewStore.js";
 
 const RESOLVED_SHA = "abcdef1234567890abcdef1234567890abcdef12";
 
@@ -568,5 +569,163 @@ describe("runAnalysisJob — MEASURED cost reaches the trace AND the result (V3-
     const saved = (service.saveAnalysis as unknown as { mock: { calls: Array<[{ result: AnalysisResult }]> } }).mock
       .calls[0][0].result;
     expect(saved.cost?.measured).toBe(false);
+  });
+});
+
+describe("runAnalysisJob — map preview while the AI stages run (2026-12-01)", () => {
+  const chat = () => ({
+    provider: "openai" as const,
+    model: "test",
+    complete: vi.fn(async () => ({
+      text: JSON.stringify({ summary: "s", readingOrder: [] }),
+      usage: { inputTokens: 1, outputTokens: 1, measured: true },
+    })),
+  });
+
+  /** A preview store that logs into a shared timeline, so ordering against `done` is checkable. */
+  function fakePreviewStore(timeline: string[], options: { failSave?: boolean } = {}) {
+    const saved: Array<{ jobId: string; result: AnalysisPreviewResult }> = [];
+    const store: AnalysisPreviewStore = {
+      save: vi.fn(async (jobId: string, result: AnalysisPreviewResult) => {
+        timeline.push("save");
+        if (options.failSave) throw new Error("mongo down");
+        saved.push({ jobId, result });
+      }),
+      remove: vi.fn(async () => {
+        timeline.push("remove");
+      }),
+    };
+    return { store, saved };
+  }
+
+  function channelInto(timeline: string[]) {
+    const channel = createChannel();
+    channel.subscribe(payload.jobId, (message) => {
+      if (message.kind === "done") timeline.push("done");
+    });
+    return channel;
+  }
+
+  it("saves ONE slim preview (map, no AI) for an AI run, and deletes it after `done`", async () => {
+    const timeline: string[] = [];
+    const { store, saved } = fakePreviewStore(timeline);
+    const { service } = fakeService(null);
+    await runAnalysisJob(payload, {
+      service,
+      cloner: fakeCloner(),
+      publisher: channelInto(timeline),
+      readFile: noFiles,
+      readDir: emptyDir,
+      now: makeClock(),
+      synthesisClient: chat(),
+      previewStore: store,
+    });
+
+    expect(saved).toHaveLength(1);
+    const [{ jobId, result }] = saved;
+    expect(jobId).toBe("job-1");
+    expect(result.commitSha).toBe(RESOLVED_SHA);
+    expect(result).not.toHaveProperty("ai");
+    expect(result.inventory).toBeDefined();
+    expect(result.inventory).not.toHaveProperty("symbols");
+    expect(result.graph).toBeDefined();
+    expect(result.graph).not.toHaveProperty("cpgEdges");
+    expect(result.pipeline?.inProgress).toBe(true);
+    expect(result.pipeline?.stages.find((stage) => stage.stage === "synthesize")?.status).toBe("pending");
+
+    expect(timeline).toEqual(["save", "done", "remove"]);
+    expect(store.remove).toHaveBeenCalledWith("job-1");
+  });
+
+  it("saves nothing (and deletes nothing) for a map-only run", async () => {
+    const timeline: string[] = [];
+    const { store } = fakePreviewStore(timeline);
+    const { service } = fakeService(null);
+    await runAnalysisJob(
+      { ...payload, withAi: false },
+      {
+        service,
+        cloner: fakeCloner(),
+        publisher: channelInto(timeline),
+        readFile: noFiles,
+        readDir: emptyDir,
+        now: makeClock(),
+        synthesisClient: chat(),
+        previewStore: store,
+      },
+    );
+    expect(store.save).not.toHaveBeenCalled();
+    expect(store.remove).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing for a cache hit", async () => {
+    const timeline: string[] = [];
+    const { store } = fakePreviewStore(timeline);
+    const cachedResult = {
+      id: "cached-1",
+      commitSha: RESOLVED_SHA,
+      producedBy: ["ingest", "orient", "map-structure", "inventory", "connect", "analyze", "synthesize"],
+      ai: { synthesis: { summary: "cached", readingOrder: [] } },
+    } as unknown as AnalysisResult;
+    const { service } = fakeService({ analysisId: "cached-1", result: cachedResult, cached: true });
+    const outcome = await runAnalysisJob(payload, {
+      service,
+      cloner: fakeCloner(),
+      publisher: channelInto(timeline),
+      readFile: noFiles,
+      readDir: emptyDir,
+      now: makeClock(),
+      synthesisClient: chat(),
+      previewStore: store,
+    });
+    expect(outcome.cached).toBe(true);
+    expect(store.save).not.toHaveBeenCalled();
+    expect(store.remove).not.toHaveBeenCalled();
+  });
+
+  it("a preview save that fails cannot fail the job", async () => {
+    const timeline: string[] = [];
+    const { store } = fakePreviewStore(timeline, { failSave: true });
+    const { service } = fakeService(null);
+    const outcome = await runAnalysisJob(payload, {
+      service,
+      cloner: fakeCloner(),
+      publisher: channelInto(timeline),
+      readFile: noFiles,
+      readDir: emptyDir,
+      now: makeClock(),
+      synthesisClient: chat(),
+      previewStore: store,
+    });
+    expect(outcome.status).not.toBe("failed");
+    expect(outcome.analysisId).toBe("saved-1");
+    expect(timeline).toEqual(["save", "done", "remove"]);
+  });
+});
+
+describe("slimPreviewResult", () => {
+  it("drops inventory.symbols, graph.cpgEdges and ai, keeps the rest, and mutates nothing", () => {
+    const inventory = { symbols: [{ name: "x" }], entryPoints: [], symbolCount: 1, loc: { "a.ts": 3 } };
+    const graph = { nodes: [{ id: "a.ts" }], edges: [], cpgEdges: [{ from: "a.ts", to: "b.ts" }] };
+    const full = {
+      id: "job-1",
+      commitSha: RESOLVED_SHA,
+      inventory,
+      graph,
+      ai: { synthesis: { summary: "s", readingOrder: [] } },
+      metrics: { keyFiles: ["a.ts"] },
+    } as unknown as AnalysisResult;
+
+    const slim = slimPreviewResult(full);
+
+    expect(slim).not.toHaveProperty("ai");
+    expect(slim.inventory).toEqual({ entryPoints: [], symbolCount: 1, loc: { "a.ts": 3 } });
+    expect(slim.graph).toEqual({ nodes: [{ id: "a.ts" }], edges: [] });
+    expect(slim.metrics).toEqual({ keyFiles: ["a.ts"] });
+    // The run that produced `full` is still going: its objects must come through untouched.
+    expect(full.inventory).toBe(inventory);
+    expect(inventory.symbols).toHaveLength(1);
+    expect(graph.cpgEdges).toHaveLength(1);
+    expect(full.ai).toBeDefined();
   });
 });

@@ -60,6 +60,14 @@ services:
       pnpm --filter @codeflow/web build
     staticPublishPath: apps/web/dist
     pullRequestPreviewsEnabled: false
+    # Vite names every file under /assets/ after a hash of its content, so a file there never changes
+    # and browsers may keep it for a year. Without this Render serves `max-age=0` and every repeat visit
+    # re-checks every file (measured 2026-12-01). index.html and config.js are NOT under /assets/ and
+    # keep the default, so a deploy is still picked up on the next visit.
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
     envVars:
       # The API's public URL, no trailing slash, e.g. https://code-flow-8r09.onrender.com
       - key: VITE_API_BASE_URL

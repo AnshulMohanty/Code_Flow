@@ -21,6 +21,7 @@ import { Redis } from "ioredis";
 import { ANALYSIS_QUEUE_NAME, createRedisConnectionOptions, env } from "./services/workerAnalysisService.js";
 import { createMongoCacheHandle, createMongoEventLogStore, createMongoWorkerAnalysisService } from "./services/workerAnalysisService.js";
 import { runAnalysisJob } from "./processors/pipelineJobProcessor.js";
+import { createMongoAnalysisPreviewStore } from "./services/analysisPreviewStore.js";
 import { createGitRepoCloner } from "./services/gitRepoCloner.js";
 import { createBullmqProgressPublisher } from "./services/progressPublisher.js";
 import { gitTrackedFiles, readRepoFile } from "./services/repoFileReader.js";
@@ -119,6 +120,7 @@ export async function startAnalysisWorker(options: StartWorkerOptions = {}): Pro
       `chat ${budgetLimits.chat.toLocaleString("en-US")} tokens, embedding ${budgetLimits.embedding.toLocaleString("en-US")} tokens.`,
   );
   const eventLog = createMongoEventLogStore(); // SSE replay buffer (#20)
+  const previewStore = createMongoAnalysisPreviewStore(); // the map while the AI stages run
 
   // AI providers are selected by env (LLM_PROVIDER / EMBEDDING_PROVIDER, else inferred
   // from whichever key is set; both keys + no explicit provider throws a clear error).
@@ -178,7 +180,8 @@ export async function startAnalysisWorker(options: StartWorkerOptions = {}): Pro
   console.log(
     embeddingClient
       ? `RAG (AI) enabled — provider ${embeddingClient.provider}, model ${embeddingClient.model} (dim ${embeddingClient.dimension}); ` +
-          `index cap ${env.maxIndexChunks ? `${env.maxIndexChunks} chunks` : "none"}, embedding cache ${env.embeddingCache ? "on" : "off"}.`
+          `index cap ${env.maxIndexChunks ? `${env.maxIndexChunks} chunks` : "none"}, ${env.embeddingConcurrency} batch(es) in flight, ` +
+          `embedding cache ${env.embeddingCache ? "on" : "off"}.`
       : "RAG (AI) disabled: no embedding provider key configured.",
   );
 
@@ -292,6 +295,7 @@ export async function startAnalysisWorker(options: StartWorkerOptions = {}): Pro
           ...(env.maxRepoFiles ? { maxRepoFiles: env.maxRepoFiles } : {}),
           ...(env.maxRepoBytes ? { maxRepoBytes: env.maxRepoBytes } : {}),
           ...(env.maxIndexChunks ? { maxIndexChunks: env.maxIndexChunks } : {}),
+          embeddingConcurrency: env.embeddingConcurrency,
           embeddingCache: env.embeddingCache,
           cleanupRepo: cleanupRepoPath,
           ...(routedSynthesisClient ? { synthesisClient: routedSynthesisClient } : {}),
@@ -303,6 +307,7 @@ export async function startAnalysisWorker(options: StartWorkerOptions = {}): Pro
           cache,
           budget,
           eventLog,
+          previewStore,
           traceExporter: traceExport.exporter,
           pricing: traceExport.pricing,
         });

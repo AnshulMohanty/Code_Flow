@@ -268,6 +268,12 @@ describe("createPostgresChunkTextStore", () => {
     expect(sql.calls[0].params).toEqual([NS, "a#1-2", "SELECT 'not sql injection'"]);
   });
 
+  it("replaces NUL bytes, which Postgres text rejects, without changing the line structure", async () => {
+    const sql = fakeSql();
+    await createPostgresChunkTextStore({ sql }).put(NS, [{ id: "a#1-2", text: "PNG\u0000\u0000\nline 2" }]);
+    expect(sql.calls[0].params).toEqual([NS, "a#1-2", "PNG��\nline 2"]);
+  });
+
   it("batches puts", async () => {
     const sql = fakeSql();
     const records = Array.from({ length: 700 }, (_, i) => ({ id: `c${i}`, text: "x" }));

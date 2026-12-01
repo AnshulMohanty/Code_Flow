@@ -27,18 +27,17 @@ describe("analyzeBlockedReason — one definition, two surfaces", () => {
     expect(analyzeBlockedReason(wakeState("ready"))).toBeNull();
   });
 
-  it("while waking, says how long and names something that works right now", () => {
+  it("while waking, says what is happening and that a demo click is held, not lost — with no unmeasured time", () => {
     const reason = analyzeBlockedReason(wakeState("waking"))!;
-    expect(reason).toMatch(/30 seconds/);
-    expect(reason).toMatch(/demo repository/i);
+    expect(reason).toMatch(/waking the server/i);
+    expect(reason).toMatch(/demo below and it opens the moment the server answers/i);
+    expect(reason).not.toMatch(/\d+ seconds/);
   });
 
   it("when offline, does NOT promise it is coming — that would be the spinner again in words", () => {
     const reason = analyzeBlockedReason(wakeState("offline"))!;
     expect(reason).toMatch(/did not answer/i);
-    expect(reason).not.toMatch(/warming|30 seconds/i);
-    // Still points at what works, so it is a redirection rather than a dead end.
-    expect(reason).toMatch(/demo repositories below still work/i);
+    expect(reason).not.toMatch(/waking|\d+ seconds/i);
   });
 });
 
@@ -47,9 +46,9 @@ describe("RepoField honours the gate", () => {
     const onAnalyze = vi.fn();
     render(<RepoField onAnalyze={onAnalyze} notReady={analyzeBlockedReason(wakeState("waking"))} />);
 
-    const button = screen.getByRole("button", { name: /Warming up/i });
+    const button = screen.getByRole("button", { name: /Waking up/i });
     expect(button).toBeDisabled();
-    expect(screen.getByText(/Warming the analysis engine/i)).toBeInTheDocument();
+    expect(screen.getByText(/Waking the server/i)).toBeInTheDocument();
   });
 
   it("does not announce the wait as an error — nothing has gone wrong", () => {

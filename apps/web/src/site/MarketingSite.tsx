@@ -1,4 +1,6 @@
 import type { AnalysisResult } from "@codeflow/shared-types";
+import { demoCaption, type AnalyzeHandler } from "../lib/runLink";
+import { DEMO_REPOS, demoFullName } from "../lib/demoRepos";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AskBlock, PipelineCard } from "../components/PipelineCard";
 import { CommandPalette, usePaletteHotkey, type PaletteItem } from "../components/CommandPalette";
@@ -11,7 +13,8 @@ import { suggestedQuestions } from "../lib/questions";
 import type { MetaState } from "../lib/useMeta";
 import { analyzeBlockedReason, type WakeState } from "../lib/useWake";
 import type { AskState, AnalysisState } from "../lib/useAnalysis";
-import { BUDGET_COPY, isMapOnlyRun, visitorBanners, type AiAvailability, type AiChoice } from "../lib/aiMode";
+import { visitorBanners, type AiAvailability, type AiChoice } from "../lib/aiMode";
+import { askDisabledReason } from "../lib/askState";
 import { snapshotLabel, type DemoSnapshot } from "../lib/demoSnapshot";
 import { DemoStrip } from "./DemoStrip";
 import { HeroGraph, type HeroHover } from "./HeroGraph";
@@ -53,7 +56,7 @@ export interface MarketingSiteProps {
   demo: DemoSnapshot | null;
   analysis: AnalysisState;
   ask: AskState;
-  onAnalyze(input: { owner: string; repo: string }): void;
+  onAnalyze: AnalyzeHandler;
   onAsk(question: string): void;
   onOpenWorkbench(): void;
   /** The Map only / Map + AI switch, or null when the server does not offer modes. */
@@ -142,7 +145,10 @@ export function MarketingSite({
 
   const busy = analysis.phase === "starting" || analysis.phase === "running";
   const questions = useMemo(() => suggestedQuestions(result), [result]);
-  const lastIndex = model?.totalMs ?? null;
+  // Only a LIVE run's time. The bundled snapshot's ~117 ms was an offline laptop run with the
+  // repository already on disk; shown next to the live field it promised a hosted run (16–115 s,
+  // measured 2026-11-26 / 12-01) something it cannot do.
+  const lastIndex = live ? (model?.totalMs ?? null) : null;
   // For the snapshot, the PROVENANCE names the repository and commit — the same identity its banner
   // states — so the map label and the banner can never disagree about which analysis this is.
   const repoLabel =
@@ -232,11 +238,15 @@ export function MarketingSite({
                     {repoLabel ? ` · ${model!.repoFullName}` : ""}
                   </span>
                 ) : (
-                  <span>index time is reported after a run, not promised before one</span>
+                  <span>{showingSnapshot ? "the map shown is pre-computed — a live run reports its own time" : "index time is reported after a run, not promised before one"}</span>
                 )}
                 {meta.facts?.build ? <span className="subline-faint">⌗{meta.facts.build.slice(0, 7)}</span> : null}
               </p>
-              <DemoStrip onAnalyze={onAnalyze} activeFullName={showingSnapshot ? demo.provenance.repoFullName : null} />
+              <DemoStrip
+                onAnalyze={onAnalyze}
+                activeFullName={showingSnapshot ? demo.provenance.repoFullName : null}
+                caption={demoCaption(meta.facts?.indexed, DEMO_REPOS.map(demoFullName))}
+              />
             </div>
           </div>
         </div>
@@ -298,6 +308,7 @@ export function MarketingSite({
                   disabledReason={askDisabledReason(result, ask)}
                   onAsk={onAsk}
                   result={result}
+                  stream={ask.stream ?? null}
                 />
               }
             />
@@ -399,26 +410,6 @@ export function usePaletteItems(
     }
     return items;
   }, [result, actions]);
-}
-
-/**
- * Why the Ask block is unavailable, in the user's terms — or null when it works.
- *
- * Each branch is a real state the API distinguishes, and each says what would change it. "Q&A
- * unavailable" with no reason is the kind of dead end that makes a product feel broken when it is
- * actually behaving correctly.
- */
-export function askDisabledReason(result: AnalysisResult, ask: AskState): string | null {
-  if (ask.error) return ask.error;
-  if (ask.answer?.atCapacity) return BUDGET_COPY;
-  if (ask.answer?.unavailable) return ask.answer.answer;
-  if (!result.ai?.rag && isMapOnlyRun(result)) {
-    return "Map only run — no Q&A index was built, so there is nothing to ask against. Switch to Map + AI and analyze again to ask questions.";
-  }
-  if (!result.ai?.rag) {
-    return "No Q&A index was built for this run, so there is nothing to ask against. The map above is the deterministic pass, which does not need a provider key.";
-  }
-  return null;
 }
 
 /**

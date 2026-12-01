@@ -4,7 +4,7 @@
 
 import type { TokenUsage } from "@codeflow/shared-types";
 import { estimatedUsage, measuredUsage, sumUsage, usageNumber } from "../util/tokens.js";
-import { ProviderHttpError } from "../util/providerError.js";
+import { ProviderHttpError, retryAfterMsFromHeaders } from "../util/providerError.js";
 
 export interface EmbeddingRequest {
   /** Texts to embed, in order. The returned vectors align 1:1 with this array. */
@@ -376,7 +376,10 @@ export function createOpenAiEmbeddingClient(options: OpenAiEmbeddingClientOption
 
         if (!response.ok) {
           const detail = await response.text().catch(() => "");
-          throw new ProviderHttpError("OpenAI embeddings", response.status, detail);
+          // The wait hint rides the error so the RAG stage's backoff can honour it (a 429 retried
+          // sooner than the provider asked is a second 429).
+          const retryAfterMs = retryAfterMsFromHeaders(response.headers);
+          throw new ProviderHttpError("OpenAI embeddings", response.status, detail, retryAfterMs !== undefined ? { retryAfterMs } : {});
         }
 
         const json = (await response.json()) as {

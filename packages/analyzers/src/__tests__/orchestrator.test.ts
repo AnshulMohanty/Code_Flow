@@ -669,3 +669,168 @@ describe("runPipeline — speculative prefetch (orchestrator-owned window)", () 
     expect(speculation?.hitRate).toBeCloseTo(0.5, 6);
   });
 });
+
+describe("runPipeline — map preview (onDeterministicReady)", () => {
+  const ingestLike: PipelineStage = {
+    id: "ingest",
+    kind: "deterministic",
+    label: "Ingest",
+    owns: [],
+    async run(_input, ctx) {
+      ctx.commitSha = "resolved-sha";
+      return { partial: {}, event: ev("ingest", "deterministic") };
+    },
+  };
+  const mapLike: PipelineStage = {
+    id: "map-structure",
+    kind: "deterministic",
+    label: "Map",
+    owns: ["files"],
+    async run() {
+      return { partial: { files: [fileNode] }, event: ev("map-structure", "deterministic") };
+    },
+  };
+  const failingMap: PipelineStage = {
+    ...mapLike,
+    async run() {
+      throw new Error("parse exploded");
+    },
+  };
+  /** An AI stage that yields to the event loop first, the way a provider call does, and records
+   *  how many previews had been handed out by the time it FINISHED. */
+  function aiLike(id: "synthesize" | "rag", seenAtFinish: number[], previews: AnalysisResult[]): PipelineStage {
+    return {
+      id,
+      kind: "ai",
+      label: id,
+      owns: id === "synthesize" ? ["aiSynthesis"] : [],
+      async run() {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        seenAtFinish.push(previews.length);
+        return {
+          partial: id === "synthesize" ? { aiSynthesis: { summary: "start here", readingOrder: [] } } : {},
+          event: ev(id, "ai"),
+        };
+      },
+    };
+  }
+
+  it("hands out ONE preview with the map and no AI, before the AI stages finish", async () => {
+    const previews: AnalysisResult[] = [];
+    const seenAtFinish: number[] = [];
+    const { result } = await runPipeline(
+      [ingestLike, mapLike, aiLike("synthesize", seenAtFinish, previews), aiLike("rag", seenAtFinish, previews)],
+      input,
+      { now: makeClock(), onDeterministicReady: (preview) => void previews.push(preview) },
+    );
+
+    expect(previews).toHaveLength(1);
+    expect(seenAtFinish).toEqual([1, 1]); // the map was out before either AI stage finished
+    const [preview] = previews;
+    expect(preview.files).toEqual([fileNode]);
+    expect(preview.commitSha).toBe("resolved-sha");
+    expect(preview.ai).toBeUndefined();
+    expect(preview.producedBy).toEqual(["ingest", "map-structure"]);
+    expect(preview.pipeline?.status).toBe("partial");
+    expect(preview.pipeline?.inProgress).toBe(true);
+    expect(preview.pipeline?.completedAt).toBeUndefined();
+    expect(preview.pipeline?.stages.map((s) => [s.stage, s.status])).toEqual([
+      ["ingest", "completed"],
+      ["map-structure", "completed"],
+      ["synthesize", "pending"],
+      ["rag", "pending"],
+    ]);
+
+    // The finished run is untouched by the preview.
+    expect(result.pipeline?.status).toBe("completed");
+    expect(result.pipeline?.inProgress).toBeUndefined();
+    expect(result.ai?.synthesis?.summary).toBe("start here");
+  });
+
+  it("reports an AI stage already in flight as 'running' under layered scheduling", async () => {
+    const previews: AnalysisResult[] = [];
+    await runPipeline([ingestLike, mapLike, aiLike("synthesize", [], previews)], input, {
+      now: makeClock(),
+      schedule: "layered",
+      onDeterministicReady: (preview) => void previews.push(preview),
+    });
+    expect(previews).toHaveLength(1);
+    expect(previews[0].pipeline?.stages.find((s) => s.stage === "synthesize")?.status).toBe("running");
+  });
+
+  it("is NOT called for a map-only run (no AI stages to wait for)", async () => {
+    const previews: AnalysisResult[] = [];
+    await runPipeline([ingestLike, mapLike], input, {
+      now: makeClock(),
+      onDeterministicReady: (preview) => void previews.push(preview),
+    });
+    expect(previews).toHaveLength(0);
+  });
+
+  it("is NOT called when a deterministic stage fails", async () => {
+    const previews: AnalysisResult[] = [];
+    const { result } = await runPipeline([ingestLike, failingMap, aiLike("synthesize", [], previews)], input, {
+      now: makeClock(),
+      onDeterministicReady: (preview) => void previews.push(preview),
+    });
+    expect(result.pipeline?.status).toBe("failed");
+    expect(previews).toHaveLength(0);
+  });
+
+  it("is NOT called on a cache full hit", async () => {
+    const previews: AnalysisResult[] = [];
+    const cached = {
+      id: "cached-1",
+      commitSha: "resolved-sha",
+      producedBy: ["ingest", "map-structure", "synthesize"],
+      ai: { synthesis: { summary: "cached", readingOrder: [] } },
+    } as unknown as AnalysisResult;
+    const { cached: wasCached } = await runPipeline([ingestLike, mapLike, aiLike("synthesize", [], previews)], input, {
+      now: makeClock(),
+      cacheLookup: { findCached: async () => cached },
+      onDeterministicReady: (preview) => void previews.push(preview),
+    });
+    expect(wasCached).toBe(true);
+    expect(previews).toHaveLength(0);
+  });
+
+  it("is NOT called on an AI-only retry (the map came from the cache)", async () => {
+    const previews: AnalysisResult[] = [];
+    const mapOnly = {
+      id: "cached-1",
+      commitSha: "resolved-sha",
+      producedBy: ["ingest", "map-structure"],
+      files: [fileNode],
+    } as unknown as AnalysisResult;
+    const { result } = await runPipeline([ingestLike, mapLike, aiLike("synthesize", [], previews)], input, {
+      now: makeClock(),
+      cacheLookup: { findCached: async () => mapOnly },
+      onDeterministicReady: (preview) => void previews.push(preview),
+    });
+    expect(result.ai?.synthesis?.summary).toBe("start here"); // the AI stage did run
+    expect(previews).toHaveLength(0);
+  });
+
+  it("a hook that throws or rejects cannot fail the run", async () => {
+    const warnings: string[] = [];
+    const logger = { info() {}, warn: (message: string) => void warnings.push(message), error() {} };
+    const hooks = [
+      () => {
+        throw new Error("sync boom");
+      },
+      async () => {
+        throw new Error("async boom");
+      },
+    ];
+    for (const hook of hooks) {
+      const { result } = await runPipeline([ingestLike, mapLike, aiLike("synthesize", [], [])], input, {
+        now: makeClock(),
+        logger,
+        onDeterministicReady: hook,
+      });
+      expect(result.pipeline?.status).toBe("completed");
+      expect(result.ai?.synthesis?.summary).toBe("start here");
+    }
+    expect(warnings.filter((message) => message.startsWith("Map preview hook failed"))).toHaveLength(2);
+  });
+});

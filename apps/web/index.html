@@ -8,17 +8,19 @@
       name="description"
       content="Cartograph resolves a repository into a real dependency map, then answers questions with the file and line it read."
     />
-    <!-- The design's four voices: Bricolage Grotesque for display (optical-size axis on, as the
-         design loads it — at 196px it draws the tighter display cut), Hanken Grotesk for body,
-         Spectral italic for asides, Martian Mono for data. Preconnected because a FOUT on display
-         type this large is the most visible layout shift on the page; every stack has a real system
-         fallback in styles.css, so a blocked font request degrades rather than breaks. -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,300..800&family=Hanken+Grotesk:ital,wght@0,300..800;1,400&family=Martian+Mono:wght@300..700&family=Spectral:ital,wght@0,300;0,600;1,300&display=swap"
-      rel="stylesheet"
-    />
+    <!-- The design's four voices — Bricolage Grotesque (display, optical-size axis), Hanken Grotesk
+         (body), Spectral italic (asides), Martian Mono (data) — served from this site (src/fonts/,
+         see fonts.css there; Vite hashes these paths into /assets/), font-display: optional.
+         PRELOADED ON WIDE SCREENS ONLY, chosen by measurement (scripts/web-perf.mjs, 2026-12-01,
+         median of 3): preloading all four on a throttled phone delayed first paint 1.78 s → 2.36 s
+         (fonts and the app bundle share a slow link), while NOT preloading on a laptop left the fonts
+         0.13 s too late for `optional`, so the first visit showed fallbacks. With the media query:
+         phone first paint 1.73 s and layout shift 0.001; laptop first paint 0.29 s with the fonts
+         ready at 0.21 s. A phone gets the fonts from cache from its second view. -->
+    <link rel="preload" href="./src/fonts/bricolage-grotesque-800-latin.woff2" as="font" type="font/woff2" crossorigin media="(min-width: 900px)" />
+    <link rel="preload" href="./src/fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin media="(min-width: 900px)" />
+    <link rel="preload" href="./src/fonts/martian-mono-latin.woff2" as="font" type="font/woff2" crossorigin media="(min-width: 900px)" />
+    <link rel="preload" href="./src/fonts/spectral-300-italic-latin.woff2" as="font" type="font/woff2" crossorigin media="(min-width: 900px)" />
     <meta name="theme-color" content="#F2EDE3" />
     <!-- Runtime config (API base URL) — overwritten by the container entrypoint at start.
          Loaded BEFORE the app bundle so window.__CODEFLOW_CONFIG__ is available. -->

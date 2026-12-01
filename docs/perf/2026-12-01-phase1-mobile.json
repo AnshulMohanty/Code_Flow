@@ -1,0 +1,117 @@
+{
+  "label": "phase 1: workbench split",
+  "url": "http://localhost:4173",
+  "profile": "mobile",
+  "runs": 3,
+  "measuredAt": "2026-12-01T16:22:12.956Z",
+  "scenarios": {
+    "landing": {
+      "median": {
+        "fcpMs": 1836,
+        "lcpMs": 1836,
+        "cls": 0.302,
+        "tbtMs": 4,
+        "longestTaskMs": 54,
+        "longTasks": 1,
+        "jsKB": 157,
+        "cssKB": 11.8,
+        "fontKB": 147.4,
+        "totalKB": 320,
+        "jsHeapMB": 5.6,
+        "domNodes": 1042
+      },
+      "runs": [
+        {
+          "fcpMs": 1996,
+          "lcpMs": 1996,
+          "cls": 0.302,
+          "tbtMs": 53,
+          "longestTaskMs": 103,
+          "longTasks": 1,
+          "jsKB": 157,
+          "cssKB": 12.1,
+          "fontKB": 147.4,
+          "totalKB": 319.6,
+          "jsHeapMB": 5.6,
+          "domNodes": 1042
+        },
+        {
+          "fcpMs": 1836,
+          "lcpMs": 1836,
+          "cls": 0.302,
+          "tbtMs": 0,
+          "longestTaskMs": 50,
+          "longTasks": 1,
+          "jsKB": 157,
+          "cssKB": 11.8,
+          "fontKB": 147.4,
+          "totalKB": 320.1,
+          "jsHeapMB": 5.6,
+          "domNodes": 1042
+        },
+        {
+          "fcpMs": 1760,
+          "lcpMs": 1760,
+          "cls": 0.302,
+          "tbtMs": 4,
+          "longestTaskMs": 54,
+          "longTasks": 1,
+          "jsKB": 157,
+          "cssKB": 11.7,
+          "fontKB": 147.4,
+          "totalKB": 320,
+          "jsHeapMB": 5.7,
+          "domNodes": 1042
+        }
+      ]
+    },
+    "demo": {
+      "median": {
+        "tapToMapMs": 1463,
+        "inpDemoTapMs": 32,
+        "mapLoadBlockingMs": 0,
+        "mapLoadLongestTaskMs": 0,
+        "inpTabSwitchMs": 64,
+        "inpFilterMs": 24,
+        "inpSelectModuleMs": 32,
+        "jsHeapMB": 5.8,
+        "domNodes": 496
+      },
+      "runs": [
+        {
+          "tapToMapMs": 1463,
+          "inpDemoTapMs": 32,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": 72,
+          "inpFilterMs": 64,
+          "inpSelectModuleMs": 32,
+          "jsHeapMB": 5.8,
+          "domNodes": 496
+        },
+        {
+          "tapToMapMs": 1461,
+          "inpDemoTapMs": 32,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": 64,
+          "inpFilterMs": 24,
+          "inpSelectModuleMs": 32,
+          "jsHeapMB": 5.8,
+          "domNodes": 496
+        },
+        {
+          "tapToMapMs": 1472,
+          "inpDemoTapMs": 32,
+          "mapLoadBlockingMs": 0,
+          "mapLoadLongestTaskMs": 0,
+          "inpTabSwitchMs": 56,
+          "inpFilterMs": 24,
+          "inpSelectModuleMs": 40,
+          "jsHeapMB": 5.8,
+          "domNodes": 496
+        }
+      ]
+    }
+  }
+}

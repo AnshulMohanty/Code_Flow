@@ -10,6 +10,7 @@ import type { AnalyzeRequestBody } from "../types/api.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import { getRequestedCommitSha, validateAnalyzeRequest } from "../utils/repoRef.js";
+import type { RemoteHeadResolver } from "../services/remoteHead.js";
 
 /**
  * `POST /api/analyze`. Two modes (2026-11-25): `withAi: false` is "map only" — the deterministic
@@ -17,7 +18,12 @@ import { getRequestedCommitSha, validateAnalyzeRequest } from "../utils/repoRef.
  * server has a provider key. The daily per-visitor cap is charged ONLY for a run that will actually
  * spend: a cache hit and a map-only run are free, so they never count against it.
  */
-export function createAnalyzeRouter(dailyCaps?: DailyCaps): Router {
+export interface AnalyzeRouterOptions {
+  /** Looks up the commit the worker would analyse, so a stored result skips the queue. */
+  headResolver?: RemoteHeadResolver;
+}
+
+export function createAnalyzeRouter(dailyCaps?: DailyCaps, options: AnalyzeRouterOptions = {}): Router {
   const analyzeRouter = Router();
 
   analyzeRouter.post(
@@ -32,10 +38,22 @@ export function createAnalyzeRouter(dailyCaps?: DailyCaps): Router {
       }
       const ai = aiStatusFromEnv(process.env);
       const withAi = body.withAi !== false && ai.enabled;
-      const found = requestedCommitSha
+      // The caller's SHA when it sent one; otherwise the commit the worker WOULD clone, looked up
+      // without cloning. Used ONLY for the cache lookup: a miss queues exactly as before, and the
+      // worker resolves the commit itself (so a push in between cannot make the two disagree).
+      const lookupSha =
+        requestedCommitSha ??
+        (options.headResolver
+          ? await options.headResolver.resolve({
+              owner: normalized.repository.owner ?? "",
+              repo: normalized.repository.name,
+              branch: normalized.branch,
+            })
+          : null);
+      const found = lookupSha
         ? await findCachedAnalysis({
             repoFullName: normalized.fullName,
-            commitSha: requestedCommitSha,
+            commitSha: lookupSha,
             analyzerVersion: env.analyzerVersion,
           })
         : null;

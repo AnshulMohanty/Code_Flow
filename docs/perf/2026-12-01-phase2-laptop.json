@@ -1,0 +1,73 @@
+{
+  "label": "phase 2: fonts preloaded on wide screens",
+  "url": "http://localhost:4173",
+  "profile": "laptop",
+  "runs": 3,
+  "measuredAt": "2026-12-01T16:30:46.527Z",
+  "scenarios": {
+    "landing": {
+      "median": {
+        "fcpMs": 292,
+        "lcpMs": 292,
+        "cls": 0.005,
+        "fontsReadyMs": 214,
+        "tbtMs": 0,
+        "longestTaskMs": 0,
+        "longTasks": 0,
+        "jsKB": 157.1,
+        "cssKB": 10.9,
+        "fontKB": 111.4,
+        "totalKB": 282.2,
+        "jsHeapMB": 5.6,
+        "domNodes": 1045
+      },
+      "runs": [
+        {
+          "fcpMs": 300,
+          "lcpMs": 300,
+          "cls": 0.005,
+          "fontsReadyMs": 214,
+          "tbtMs": 0,
+          "longestTaskMs": 0,
+          "longTasks": 0,
+          "jsKB": 157.1,
+          "cssKB": 10.9,
+          "fontKB": 111.4,
+          "totalKB": 282.4,
+          "jsHeapMB": 5.6,
+          "domNodes": 1045
+        },
+        {
+          "fcpMs": 284,
+          "lcpMs": 284,
+          "cls": 0.005,
+          "fontsReadyMs": 208,
+          "tbtMs": 0,
+          "longestTaskMs": 0,
+          "longTasks": 0,
+          "jsKB": 157.1,
+          "cssKB": 10.9,
+          "fontKB": 111.4,
+          "totalKB": 282.2,
+          "jsHeapMB": 5.7,
+          "domNodes": 1045
+        },
+        {
+          "fcpMs": 292,
+          "lcpMs": 292,
+          "cls": 0.005,
+          "fontsReadyMs": 223,
+          "tbtMs": 0,
+          "longestTaskMs": 0,
+          "longTasks": 0,
+          "jsKB": 157.1,
+          "cssKB": 10.9,
+          "fontKB": 111.4,
+          "totalKB": 282.2,
+          "jsHeapMB": 5.6,
+          "domNodes": 1045
+        }
+      ]
+    }
+  }
+}
