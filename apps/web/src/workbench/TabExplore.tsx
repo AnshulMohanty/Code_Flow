@@ -2,31 +2,38 @@ import type { AnalysisResult } from "@codeflow/shared-types";
 import { useMemo, useState } from "react";
 import { RadialGraph } from "../components/RadialGraph";
 import { AskBlock } from "../components/PipelineCard";
-import { buildAdjacency, downstreamCount, hopTieredDependents, type ContainerLane } from "../lib/architecture";
-import { assignLanes } from "../lib/architecture";
+import { FileList } from "../components/FileList";
+import { GraphLegend } from "../components/GraphLegend";
+import { ModuleSearch } from "../components/ModuleSearch";
+import {
+  assignLanes,
+  buildAdjacency,
+  CONTAINER_LANES,
+  downstreamCount,
+  type ContainerLane,
+} from "../lib/architecture";
 import type { GraphModel } from "../lib/graphModel";
-import { moduleLabel, stripExtension } from "../lib/citation";
-import { ModuleList } from "../components/ModuleList";
+import { moduleLabel } from "../lib/citation";
+import { buildModuleIndex, LANE_MEANING, LANE_SHORT, roleMapOf, type ModuleFacts } from "../lib/moduleIndex";
+import { RADIAL_MAX_NODES } from "../lib/radial";
 import { count } from "../lib/siteModel";
 import { suggestedQuestions } from "../lib/questions";
 import type { AskState } from "../lib/useAnalysis";
+import "./explore.css";
 
 /**
- * TAB 02 — EXPLORE.
+ * TAB 02 — EXPLORE (redesigned 2026-12-02 on the owner's brief: "the data is there but represented
+ * badly, and nobody can tell there is more without scrolling").
  *
- * Left: the narrated "START HERE" reading order. Centre: the live radial graph with domain filter
- * chips. Right: the real module list and the selected module's stats.
+ * Two columns. LEFT: the dependency map, drawn large with a legend and lane chips, and Ask under it.
+ * RIGHT: "Jump to a module" (a ranked search, not a list of 26,727 names), then either the reading
+ * order ("Start here") or — once a module is focused — that module's card: what it is, how many files
+ * import it and it imports, how far a change to it reaches, and both lists, each saying how long it is
+ * ("Show all N"). Focus is shared: a click on the map, a search result, a reading step or a list row
+ * all focus the same module, and Ctrl/⌘/Shift-click (or the card's button) opens it in Impact.
  *
- * THE NARRATION IS AGENT OUTPUT, and its provenance is stated on screen. `result.ai.synthesis
- * .readingOrder` is the supervisor's (or the single-shot stage's) grounded reading order — every
- * step's `fileId` was checked against `graph.nodes` before it got here, and ungrounded steps were
- * dropped and counted. So each step names a module that exists, and the caption says where the prose
- * came from.
- *
- * WHEN THERE IS NO SYNTHESIS the panel degrades to the deterministic fallback the dashboard model
- * already computes — the most central files, labelled as centrality rather than as narration. It does
- * NOT invent narration, and it does not go blank: a keyless run still has a defensible reading order,
- * it just has no prose about it.
+ * THE READING ORDER'S PROVENANCE IS ON SCREEN. With a synthesis, the steps are the onboarding agent's
+ * grounded prose; without one, they are the most central files, labelled as centrality. Never mixed.
  */
 
 export interface TabExploreProps {
@@ -37,16 +44,13 @@ export interface TabExploreProps {
   ask: AskState;
   onAsk(question: string): void;
   askDisabledReason: string | null;
+  /** Open a module in the Impact tab (Ctrl/⌘/Shift-click on the map, the card's button). */
+  onOpenImpact?(fileId: string): void;
 }
 
-/** Filter chips, mapped onto container lanes so the labels mean something structural. */
-const FILTERS: Array<{ id: string; label: string; lanes: readonly ContainerLane[] }> = [
-  { id: "all", label: "ALL", lanes: [] },
-  { id: "backend", label: "BACKEND", lanes: ["edge-transport", "domain-engine", "data-configuration"] },
-  { id: "frontend", label: "FRONTEND", lanes: ["application"] },
-  { id: "platform", label: "PLATFORM", lanes: ["platform-libraries"] },
-  { id: "entry", label: "ENTRY", lanes: ["clients-entry"] },
-];
+type LaneFilter = ContainerLane | "all";
+
+const START_HERE_SHOWN = 5;
 
 export function TabExplore({
   result,
@@ -56,13 +60,11 @@ export function TabExplore({
   ask,
   onAsk,
   askDisabledReason,
+  onOpenImpact,
 }: TabExploreProps) {
-  const [filter, setFilter] = useState("all");
+  const [laneFilter, setLaneFilter] = useState<LaneFilter>("all");
 
-  const roleByPath = useMemo(
-    () => new Map((result.structure?.files ?? []).map((file) => [file.path, file.role as string])),
-    [result],
-  );
+  const roleByPath = useMemo(() => roleMapOf(result), [result]);
   const lanes = useMemo(
     () =>
       assignLanes(
@@ -71,233 +73,300 @@ export function TabExplore({
       ),
     [graph, roleByPath, result],
   );
-
   const adjacency = useMemo(() => buildAdjacency(graph), [graph]);
-  const byLoc = useMemo(() => [...graph.nodes].sort((a, b) => b.loc - a.loc || a.id.localeCompare(b.id)), [graph]);
+  const index = useMemo(() => buildModuleIndex(graph, adjacency, roleByPath, lanes), [graph, adjacency, roleByPath, lanes]);
+  const factsById = useMemo(() => new Map(index.map((facts) => [facts.id, facts])), [index]);
 
-  const counts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const item of FILTERS) {
-      map.set(
-        item.id,
-        item.lanes.length === 0
-          ? graph.nodes.length
-          : graph.nodes.filter((node) => item.lanes.includes(lanes.byFileId.get(node.id)?.lane ?? "unclassified")).length,
-      );
-    }
-    return map;
-  }, [graph, lanes]);
+  const laneCounts = useMemo(() => {
+    const tally = new Map<ContainerLane, number>();
+    for (const facts of index) tally.set(facts.lane, (tally.get(facts.lane) ?? 0) + 1);
+    return tally;
+  }, [index]);
+  const laneOptions = useMemo(
+    () => ([...CONTAINER_LANES, "unclassified"] as ContainerLane[]).filter((lane) => (laneCounts.get(lane) ?? 0) > 0),
+    [laneCounts],
+  );
 
   const filtered = useMemo(() => {
-    const active = FILTERS.find((item) => item.id === filter);
-    if (!active || active.lanes.length === 0) return graph;
-    const keep = new Set(
-      graph.nodes.filter((node) => active.lanes.includes(lanes.byFileId.get(node.id)?.lane ?? "unclassified")).map((node) => node.id),
-    );
+    if (laneFilter === "all") return graph;
+    const keep = new Set(index.filter((facts) => facts.lane === laneFilter).map((facts) => facts.id));
     const nodes = graph.nodes.filter((node) => keep.has(node.id));
     const links = graph.links.filter((link) => keep.has(link.source) && keep.has(link.target));
-    // `nodeCount` stays the FULL count so the footer can honestly say "N of M".
+    // `nodeCount` stays the FULL count so the caption can honestly say "N of M".
     return { ...graph, nodes, links, linkCount: links.length };
-  }, [graph, lanes, filter]);
+  }, [graph, index, laneFilter]);
 
   const steps = useMemo(() => readingSteps(result, graph, adjacency), [result, graph, adjacency]);
   const questions = useMemo(() => suggestedQuestions(result), [result]);
+  const selected = selectedId ? (factsById.get(selectedId) ?? null) : null;
 
-  const selected = selectedId ? graph.nodes.find((node) => node.id === selectedId) : null;
-  const tiers = selectedId ? hopTieredDependents(adjacency, selectedId) : null;
-  const importers = selectedId ? (adjacency.importers.get(selectedId) ?? []) : [];
-  const imports = selectedId ? (adjacency.imports.get(selectedId) ?? []) : [];
+  // Picking a module outside the lane on screen widens the map, so the focus is always visible.
+  const focusModule = (fileId: string | null) => {
+    if (fileId && laneFilter !== "all" && factsById.get(fileId)?.lane !== laneFilter) setLaneFilter("all");
+    onSelect(fileId);
+  };
+
+  const drawn = Math.min(filtered.nodes.length, RADIAL_MAX_NODES);
+  const describe = (fileId: string) => {
+    const facts = factsById.get(fileId);
+    if (!facts) return "";
+    return `${LANE_SHORT[facts.lane]} · used by ${count(facts.importers)} · uses ${count(facts.imports)} · ${count(facts.loc)} LOC`;
+  };
 
   return (
-    <>
-      <div className="explore">
-        {/* ── START HERE ─────────────────────────────────────────────────── */}
-        <div className="explore-col">
-          <p className="panel-label">Start here ./</p>
-          {steps.steps.length === 0 ? (
-            <p className="honest-detail" style={{ margin: 0 }}>
-              No reading order — this run produced neither a synthesis nor centrality metrics, so there
-              is nothing to rank.
+    <div className="xp">
+      <div className="xp-main">
+        <section className="xp-panel xp-map" aria-labelledby="xp-map-title">
+          <header className="xp-head">
+            <h3 className="xp-title" id="xp-map-title">
+              Dependency map
+            </h3>
+            <p className="xp-sub">
+              Each dot is a file. The closer it sits to the centre, the more of the code depends on it.
             </p>
-          ) : (
-            <div className="steps">
-              {steps.steps.map((step, index) => (
-                <button
-                  type="button"
-                  key={step.fileId}
-                  className="step"
-                  onClick={() => onSelect(step.fileId)}
-                  aria-pressed={step.fileId === selectedId}
-                >
-                  <span className="step-top">
-                    <span className="step-num">{String(index + 1).padStart(2, "0")}</span>
-                    <span className="step-title">{moduleLabel(step.fileId)}</span>
-                  </span>
-                  <span className="step-why">{step.reason}</span>
-                  <span className="step-meta">
-                    <span className="step-meta-rule" aria-hidden="true" />
-                    {count(step.downstream)} downstream · {step.fileId}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-          {/* PROVENANCE, on screen. The prose either came from the onboarding agent or it did not,
-              and a reader must be able to tell which. */}
-          <p className="provenance">{steps.provenance}</p>
-        </div>
-
-        {/* ── Live graph ─────────────────────────────────────────────────── */}
-        <div className="explore-col explore-center">
-          <div style={{ padding: "18px 18px 0" }}>
-            <div className="chips">
-              {FILTERS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="chip"
-                  aria-pressed={filter === item.id}
-                  onClick={() => setFilter(item.id)}
-                  disabled={(counts.get(item.id) ?? 0) === 0}
-                >
-                  {item.label} <span className="chip-count">{count(counts.get(item.id) ?? 0)}</span>
-                </button>
-              ))}
-            </div>
+          </header>
+          <div className="xp-lanes chips" role="group" aria-label="Show one part of the system">
+            <button
+              type="button"
+              className="chip"
+              data-lane-chip="true"
+              aria-pressed={laneFilter === "all"}
+              onClick={() => setLaneFilter("all")}
+            >
+              Everything <span className="chip-count">{count(graph.nodes.length)}</span>
+            </button>
+            {laneOptions.map((lane) => (
+              <button
+                key={lane}
+                type="button"
+                className="chip"
+                data-lane-chip="true"
+                aria-pressed={laneFilter === lane}
+                onClick={() => setLaneFilter(lane)}
+                title={LANE_MEANING[lane]}
+              >
+                {LANE_SHORT[lane]} <span className="chip-count">{count(laneCounts.get(lane) ?? 0)}</span>
+              </button>
+            ))}
           </div>
           <RadialGraph
             model={filtered}
             selectedId={selectedId}
-            onSelect={onSelect}
-            caption={`Live graph · ${count(filtered.nodes.length)} of ${count(graph.nodeCount)} modules`}
+            onSelect={focusModule}
+            {...(onOpenImpact ? { onOpen: onOpenImpact } : {})}
+            describe={describe}
+            layout="flow"
+            footer={(areas) => <GraphLegend list={areas.list} hueOf={areas.hueOf} />}
+            caption={
+              drawn < filtered.nodes.length
+                ? `Showing the ${count(drawn)} most-imported of ${count(filtered.nodes.length)} files${laneFilter === "all" ? "" : ` in ${LANE_SHORT[laneFilter].toLowerCase()}`} — find any other with Jump to a module`
+                : `All ${count(filtered.nodes.length)} files${laneFilter === "all" ? "" : ` in ${LANE_SHORT[laneFilter].toLowerCase()}`}`
+            }
             readout={
-              selected && tiers
-                ? `${moduleLabel(selected.id)} → ${count(tiers.total)} downstream · ${tiers.maxHops} hop${tiers.maxHops === 1 ? "" : "s"} · ${lanes.byFileId.get(selected.id)?.lane ?? "unclassified"}`
-                : `${count(filtered.links.length)} resolved edges${graph.unresolvedCount > 0 ? ` · ${count(graph.unresolvedCount)} unresolved` : ""}`
+              selected
+                ? `${selected.label} — used directly by ${count(selected.importers)} · uses ${count(selected.imports)}`
+                : `${count(filtered.links.length)} imports between these files${graph.unresolvedCount > 0 ? ` · ${count(graph.unresolvedCount)} could not be resolved` : ""}`
             }
           />
-          {/* Ask lives UNDER the graph (2026-12-01): it used to sit below the whole three-column grid,
-              a long scroll down, while this column was empty under the graph. Q&A is the part a
-              first-time visitor most wants to try, so it is on the first screen now. */}
-          <div className="explore-ask">
-            <AskBlock
-              suggestions={questions}
-              question={ask.question}
-              answer={
-                ask.answer
-                  ? { text: ask.answer.answer, answered: ask.answer.answered, citations: ask.answer.citations }
-                  : null
-              }
-              busy={ask.busy}
-              disabledReason={askDisabledReason}
-              onAsk={onAsk}
-              result={result}
-              stream={ask.stream ?? null}
-            />
-          </div>
-        </div>
-
-        {/* ── Modules + stats ───────────────────────────────────────────── */}
-        <div className="explore-col">
-          <p className="panel-label">
-            Modules ./
-            <span className="panel-label-right mono">{count(graph.nodeCount)}</span>
+          <p className="xp-hint">
+            <span>Click a dot to focus it</span>
+            <span>click it again, or empty space, to clear</span>
+            {onOpenImpact ? (
+              <span>
+                <kbd>Ctrl</kbd>/<kbd>⌘</kbd> or <kbd>Shift</kbd>-click opens it in Impact
+              </span>
+            ) : null}
           </p>
-          {/* Every module, largest first, searchable and virtualized — it stopped at 80 rows before. */}
-          <ModuleList
-            items={byLoc}
-            selectedId={selectedId}
-            onSelect={(id) => onSelect(id === selectedId ? null : id)}
-            // Real LOC from Inventory. `0` for a non-source node is a fact (LOC is a source-code
-            // metric), so it renders as 0 rather than being hidden.
-            meta={(node) => <span className="mod-loc">{node.loc} LOC</span>}
-          />
+        </section>
 
-          {selected ? (
-            <>
-              <div className="neighbours">
-                <p className="panel-label">Direct neighbours</p>
-                <NeighbourFan center={selected.id} importers={importers} imports={imports} />
-              </div>
-              <div className="stats-rows">
-                <p className="stat-row">
-                  importers <span className="stat-row-value">{count(importers.length)}</span>
-                </p>
-                <p className="stat-row">
-                  imports <span className="stat-row-value">{count(imports.length)}</span>
-                </p>
-                <p className="stat-row">
-                  blast radius
-                  <span className="stat-row-value" data-emphasis="true">
-                    {count(tiers?.total ?? 0)} modules
-                  </span>
-                </p>
-                <p className="stat-row">
-                  lane <span className="stat-row-value">{lanes.byFileId.get(selected.id)?.lane ?? "unclassified"}</span>
-                </p>
-                <p className="stat-row">
-                  role <span className="stat-row-value">{roleByPath.get(selected.path) ?? selected.role}</span>
-                </p>
-              </div>
-            </>
-          ) : (
-            <p className="honest-detail" style={{ marginTop: 18 }}>
-              Select a module — from this list, the graph, or ⌘K — to see its importers, blast radius
-              and lane.
-            </p>
-          )}
-        </div>
+        <section className="xp-panel explore-ask" aria-label="Ask about this repository">
+          <AskBlock
+            suggestions={questions}
+            question={ask.question}
+            answer={
+              ask.answer ? { text: ask.answer.answer, answered: ask.answer.answered, citations: ask.answer.citations } : null
+            }
+            busy={ask.busy}
+            disabledReason={askDisabledReason}
+            onAsk={onAsk}
+            result={result}
+            stream={ask.stream ?? null}
+          />
+        </section>
       </div>
 
-    </>
+      <aside className="xp-side">
+        <section className="xp-panel" aria-labelledby="xp-jump-title">
+          <h3 className="xp-title" id="xp-jump-title">
+            Jump to a module
+          </h3>
+          <ModuleSearch index={index} selectedId={selectedId} onPick={focusModule} />
+        </section>
+
+        {selected ? (
+          <ModuleCard
+            facts={selected}
+            factsById={factsById}
+            importers={adjacency.importers.get(selected.id) ?? []}
+            imports={adjacency.imports.get(selected.id) ?? []}
+            adjacency={adjacency}
+            onFocus={focusModule}
+            onClear={() => onSelect(null)}
+            onOpenImpact={onOpenImpact}
+          />
+        ) : (
+          <StartHere steps={steps.steps} provenance={steps.provenance} selectedId={selectedId} onPick={focusModule} />
+        )}
+      </aside>
+    </div>
   );
 }
 
-/** The mini fan the design draws for a selected module's direct neighbours. */
-export function NeighbourFan({
-  center,
+/** The reading order, compact: number, module, the one-line reason, and how much depends on it. */
+function StartHere({
+  steps,
+  provenance,
+  selectedId,
+  onPick,
+}: {
+  steps: ReadingStepView[];
+  provenance: string;
+  selectedId: string | null;
+  onPick(fileId: string): void;
+}) {
+  const [all, setAll] = useState(false);
+  const shown = all ? steps : steps.slice(0, START_HERE_SHOWN);
+  return (
+    <section className="xp-panel" aria-labelledby="xp-start-title">
+      <h3 className="xp-title" id="xp-start-title">
+        Start here
+        <span className="xp-title-note">{steps.length > 0 ? `${count(steps.length)} files, in reading order` : ""}</span>
+      </h3>
+      {steps.length === 0 ? (
+        <p className="xp-empty">
+          No reading order — this run produced neither a synthesis nor centrality metrics, so there is
+          nothing to rank.
+        </p>
+      ) : (
+        <ol className="xp-steps">
+          {shown.map((step, index) => (
+            <li key={step.fileId}>
+              <button
+                type="button"
+                className="xp-step"
+                data-pick-module="true"
+                aria-pressed={step.fileId === selectedId}
+                onClick={() => onPick(step.fileId)}
+                title={`${step.fileId} — ${step.reason}`}
+              >
+                <span className="xp-step-num">{index + 1}</span>
+                <span className="xp-step-body">
+                  <span className="xp-step-name">{moduleLabel(step.fileId)}</span>
+                  <span className="xp-step-why">{step.reason}</span>
+                </span>
+                <span className="xp-step-meta">{count(step.downstream)} depend on it</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      {steps.length > START_HERE_SHOWN ? (
+        <button type="button" className="flist-toggle" onClick={() => setAll((value) => !value)}>
+          {all ? "Show the first 5" : `Show all ${count(steps.length)} steps`}
+        </button>
+      ) : null}
+      <p className="provenance xp-provenance">{provenance}</p>
+    </section>
+  );
+}
+
+/** The focused module, in plain words, with both of its neighbour lists. */
+function ModuleCard({
+  facts,
+  factsById,
   importers,
   imports,
+  adjacency,
+  onFocus,
+  onClear,
+  onOpenImpact,
 }: {
-  center: string;
+  facts: ModuleFacts;
+  factsById: Map<string, ModuleFacts>;
   importers: readonly string[];
   imports: readonly string[];
+  adjacency: ReturnType<typeof buildAdjacency>;
+  onFocus(fileId: string): void;
+  onClear(): void;
+  onOpenImpact?(fileId: string): void;
 }) {
-  const shown = [...importers.slice(0, 4), ...imports.slice(0, 3)];
-  if (shown.length === 0) {
-    return (
-      <p className="honest-detail" style={{ margin: 0 }}>
-        No resolved neighbours — nothing imports {moduleLabel(center)} and it imports nothing.
-      </p>
-    );
-  }
-  const width = 200;
-  const step = width / (shown.length + 1);
-  // Labels alternate between two rows, so each has about two slots of room, and are shortened to
-  // fit it — long names (Kubernetes' `dynamicresources_…`) otherwise printed on top of each other.
-  // ~5 viewBox units per character of 7.5px Martian Mono.
-  const maxChars = Math.max(4, Math.floor((step * 2 - 6) / 5));
-  const fit = (name: string) => (name.length > maxChars ? `${name.slice(0, maxChars - 1)}…` : name);
+  // The total only, from the count-only walk (already cached for the reading steps) — the card has no
+  // use for the tiers, and building them for a Kubernetes hub cost a focus click ~100 ms at phone speed.
+  const dependents = downstreamCount(adjacency, facts.id);
+  // Most-imported first: the neighbour a reader should look at next is the one more code relies on.
+  const byWeight = (ids: readonly string[]) =>
+    [...ids].sort((a, b) => (factsById.get(b)?.importers ?? 0) - (factsById.get(a)?.importers ?? 0) || a.localeCompare(b));
+  // How much of the code relies on each neighbour — the reason it is listed first.
+  const meta = (fileId: string) => {
+    const other = factsById.get(fileId);
+    return other ? `used by ${count(other.importers)}` : "";
+  };
+
   return (
-    <svg className="neighbour-svg" viewBox={`0 -4 ${width} 100`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-      {shown.map((id, index) => {
-        const x = step * (index + 1);
-        return (
-          <g key={id}>
-            <path className="neighbour-edge" d={`M${width / 2},78 Q${(width / 2 + x) / 2},46 ${x},20`} />
-            <circle cx={x} cy={20} r={2.2} fill="var(--rust)" />
-            <text className="neighbour-label" x={x} y={index % 2 === 0 ? 13 : 5} textAnchor="middle">
-              <title>{id}</title>
-              {fit(stripExtension(id.split("/").pop() ?? id))}
-            </text>
-          </g>
-        );
-      })}
-      <circle cx={width / 2} cy={78} r={3.4} fill="var(--rust)" />
-      <text className="neighbour-label" x={width / 2} y={92} textAnchor="middle">
-        {moduleLabel(center)}
-      </text>
-    </svg>
+    <section className="xp-panel xp-card" aria-labelledby="xp-card-title">
+      <button type="button" className="xp-back" onClick={onClear}>
+        ← back to Start here
+      </button>
+      <h3 className="xp-card-title" id="xp-card-title">
+        {facts.label}
+      </h3>
+      <p className="xp-card-path">{facts.id}</p>
+      <p className="xp-tags">
+        <span className="xp-tag" title={LANE_MEANING[facts.lane]}>
+          {LANE_SHORT[facts.lane]}
+        </span>
+        <span className="xp-tag">{facts.role}</span>
+        <span className="xp-tag">{count(facts.loc)} LOC</span>
+        {facts.inCycle ? <span className="xp-tag" data-tone="warn">in an import cycle</span> : null}
+      </p>
+      <dl className="xp-stats">
+        <div>
+          <dt>files use it directly</dt>
+          <dd>{count(facts.importers)}</dd>
+        </div>
+        <div>
+          <dt>files it uses</dt>
+          <dd>{count(facts.imports)}</dd>
+        </div>
+        <div>
+          <dt>depend on it, directly or not</dt>
+          <dd data-emphasis="true">{count(dependents)}</dd>
+        </div>
+      </dl>
+      {onOpenImpact ? (
+        <button type="button" className="xp-cta" onClick={() => onOpenImpact(facts.id)}>
+          What would changing it affect? <span aria-hidden="true">→</span>
+        </button>
+      ) : null}
+      <h4 className="xp-list-title">
+        Used by
+        {importers.length > 0 ? (
+          <span className="xp-title-note">
+            {count(importers.length)} file{importers.length === 1 ? "" : "s"} import it
+          </span>
+        ) : null}
+      </h4>
+      <FileList ids={byWeight(importers)} onPick={onFocus} meta={meta} empty="Nothing imports it — it is a leaf or an entry point." />
+      <h4 className="xp-list-title">
+        Uses
+        {imports.length > 0 ? (
+          <span className="xp-title-note">
+            {count(imports.length)} file{imports.length === 1 ? "" : "s"} it imports
+          </span>
+        ) : null}
+      </h4>
+      <FileList ids={byWeight(imports)} onPick={onFocus} meta={meta} empty="It imports nothing inside this repository." />
+    </section>
   );
 }
 
@@ -326,8 +395,7 @@ export function readingSteps(
   const synthesis = result.ai?.synthesis;
   if (synthesis && synthesis.readingOrder.length > 0) {
     const steps = synthesis.readingOrder
-      // Re-grounded on read. It was grounded when produced, but this is a durable document and a
-      // step pointing at a file the graph no longer has must not render.
+      // Re-grounded on read: a step pointing at a file the graph no longer has must not render.
       .filter((step) => nodeIds.has(step.fileId))
       .slice()
       .sort((a, b) => a.order - b.order)
@@ -345,10 +413,10 @@ export function readingSteps(
   return {
     steps: keyFiles.map((fileId) => ({
       fileId,
-      reason: "Most-connected file — a lot depends on it, so it is where the shape of the system shows.",
+      reason: "Among the most-connected files — a lot depends on it, so it shows the shape of the system.",
       downstream: downstreamOf(fileId),
     })),
     provenance:
-      "Derived from graph centrality, NOT narrated: this run produced no AI synthesis, so there is no agent prose to show.",
+      "Picked by graph centrality, not narrated: this run has no AI guide, so these are its most-connected files.",
   };
 }

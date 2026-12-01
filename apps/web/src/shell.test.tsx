@@ -44,30 +44,27 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-describe("the marketing shell renders with the API unreachable", () => {
-  it("paints the nav, the hero and the repo field", () => {
+describe("the landing page renders with the API unreachable", () => {
+  it("paints the nav, the hero and its one call to action", () => {
     // Synchronous assertions on purpose: nothing here may be gated behind an await.
     render(<App />);
     expect(screen.getByRole("navigation", { name: /primary/i })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/See what breaks/i);
-    expect(screen.getByLabelText(/GitHub repository/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Open (the )?workbench/i }).length).toBeGreaterThan(0);
   });
 
-  it("paints all three sections, so the page is scrollable and complete", () => {
+  it("paints every section, so the page is scrollable and complete", () => {
     render(<App />);
-    for (const id of ["resolve", "grounding", "numbers"]) {
+    for (const id of ["languages", "how", "proof", "numbers"]) {
       expect(document.getElementById(id)).toBeInTheDocument();
     }
   });
 
-  it("still refuses to invent numbers — four em-dashes, each with a reason", () => {
+  it("still refuses to invent numbers — every figure names where it was measured", () => {
     // An unreachable API is exactly when a UI is most tempted to fall back to something plausible.
     render(<App />);
-    const stats = document.getElementById("numbers")!.querySelectorAll(".stat");
-    expect(stats).toHaveLength(4);
-    for (const stat of stats) {
-      expect(stat.getAttribute("data-measured")).toBe("false");
-      expect(stat.querySelector(".stat-value")?.textContent).toBe("—");
+    for (const card of document.getElementById("numbers")!.querySelectorAll(".lp-card")) {
+      expect(card.querySelector(".lp-source")?.textContent ?? "").not.toBe("");
     }
   });
 });

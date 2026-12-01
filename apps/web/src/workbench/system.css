@@ -1,0 +1,802 @@
+/* ── TAB 01 — SYSTEM (TabSystem.tsx, 2026-12-02) ──────────────────────────────────────────
+   The board keeps its existing .sysmap-* styles (styles.css); this file adds the plain-words
+   legend, the sticky-selection hint, the module card, the lane key + lane list and the facts. */
+
+.sys {
+  min-width: 0;
+}
+
+.sys-legend {
+  row-gap: 6px;
+}
+
+.sys-legend-blast {
+  color: var(--rust);
+  font-weight: 700;
+}
+
+.sys-hint {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--chalk-2);
+}
+
+.sys-hint strong {
+  color: var(--chalk);
+  font-weight: 600;
+}
+
+.sys-hint kbd {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--rule-dark-strong);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--chalk);
+  background: var(--panel);
+}
+
+/* The lane frame's "N of M · all" — a quiet button in the frame title. */
+.sysmap-group-all {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  color: var(--chalk-3);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.sysmap-group-all:hover,
+.sysmap-group-all:focus-visible {
+  color: var(--rust);
+  border-color: var(--rule-dark-strong);
+}
+
+.sysmap-box[data-selected="true"] {
+  box-shadow: 0 0 0 1px var(--rust);
+}
+
+.sys-dim {
+  color: var(--chalk-3);
+}
+
+.sys-warn {
+  color: var(--partial);
+}
+
+.sys-section-title {
+  margin: 38px 0 14px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--rust);
+}
+
+/* ── The selection bar (sticks to the bottom while the board is in view) ── */
+
+.sys-selbar {
+  position: sticky;
+  bottom: 14px;
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-top: 12px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--rule-dark-strong);
+  border-left: 2px solid var(--rust);
+  border-radius: 3px;
+  background: rgba(26, 23, 21, 0.94);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+  animation: sys-rise 160ms var(--ease-out);
+}
+
+.sys-selbar-name {
+  min-width: 0;
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--display);
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--chalk);
+}
+
+.sys-selbar-lane {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--chalk-3);
+}
+
+.sys-selbar-fact {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--chalk-2);
+}
+
+.sys-selbar-fact strong {
+  color: var(--chalk);
+  font-weight: 600;
+}
+
+.sys-selbar-fact:first-of-type strong {
+  color: var(--rust);
+}
+
+.sys-selbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.sys-selbar-actions .link-btn {
+  font-size: 12px;
+}
+
+.sys-chip-more {
+  align-self: center;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--chalk-3);
+}
+
+/* ── The selected module ──────────────────────────────────────────────── */
+
+.sys-card {
+  /* Clear of the sticky header when it scrolls itself into view. */
+  scroll-margin-top: 120px;
+  margin-top: 18px;
+  padding: 18px 20px 20px;
+  border: 1px solid var(--rule-dark-strong);
+  border-left: 2px solid var(--rust);
+  border-radius: 3px;
+  background: var(--void-2);
+  animation: sys-rise 180ms var(--ease-out);
+}
+
+@keyframes sys-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sys-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sys-card-title {
+  min-width: 0;
+}
+
+.sys-card-title h3 {
+  margin: 0;
+  font-size: clamp(22px, 2.4vw, 30px);
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+
+.sys-card-path {
+  margin: 6px 0 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--chalk-2);
+  overflow-wrap: anywhere;
+}
+
+.sys-card-path a,
+.sys-run a,
+.sys-routes a {
+  color: var(--rust);
+  text-decoration: none;
+}
+
+.sys-card-path a:hover,
+.sys-run a:hover,
+.sys-routes a:hover {
+  text-decoration: underline;
+}
+
+.sys-card-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.sys-card-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px 18px;
+  margin: 16px 0 0;
+}
+
+.sys-card-facts > div,
+.sys-run > div {
+  min-width: 0;
+}
+
+.sys-card-facts dt,
+.sys-run dt {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--chalk-3);
+}
+
+.sys-card-facts dd,
+.sys-run dd {
+  margin: 3px 0 0;
+  font-size: 13.5px;
+  color: var(--chalk);
+  overflow-wrap: anywhere;
+}
+
+.sys-reach {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule-dark);
+}
+
+.sys-reach-big {
+  margin: 0;
+  font-size: 15px;
+  color: var(--chalk-2);
+}
+
+.sys-reach-num {
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--rust);
+}
+
+.sys-reach-tiers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 6px 0 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--chalk-3);
+}
+
+.sys-reach-tiers strong {
+  color: var(--chalk);
+  font-weight: 600;
+}
+
+.sys-card-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 18px;
+  margin-top: 16px;
+}
+
+.sys-list-title {
+  margin: 0 0 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--chalk-2);
+}
+
+.sys-list-items,
+.sys-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sys-list-items[data-all="true"] {
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sys-list-items button,
+.sys-rows button {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  text-align: left;
+  color: var(--chalk);
+  cursor: pointer;
+}
+
+.sys-list-items button:hover,
+.sys-rows button:hover,
+.sys-list-items button:focus-visible,
+.sys-rows button:focus-visible {
+  background: var(--panel);
+}
+
+.sys-list-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.sys-list-meta {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--chalk-3);
+}
+
+.sys-list-empty {
+  margin: 4px 6px;
+  font-size: 12.5px;
+}
+
+.sys-list-more,
+.sys-fact-more {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+/* ── The lane key and the lane list ───────────────────────────────────── */
+
+.sys-lane-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.sys-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--rule-dark);
+  border-radius: 3px;
+  background: none;
+  text-align: left;
+  color: var(--chalk);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.sys-lane:hover,
+.sys-lane:focus-visible {
+  border-color: var(--rule-dark-strong);
+  background: var(--void-2);
+}
+
+.sys-lane[aria-expanded="true"] {
+  border-color: var(--rust);
+  background: var(--void-2);
+}
+
+.sys-lane-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sys-lane-name {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--chalk);
+}
+
+.sys-lane-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--rust);
+}
+
+.sys-lane-plain {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--chalk-2);
+}
+
+.lane-list {
+  margin-top: 12px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--rule-dark-strong);
+  border-radius: 3px;
+  background: var(--void-2);
+}
+
+.lane-list-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lane-list-title {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: var(--chalk);
+}
+
+.lane-list-note {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--chalk-2);
+}
+
+.lane-list-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 12px 0 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--rule-dark-strong);
+  border-radius: 2px;
+  background: var(--void);
+  color: var(--chalk);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.lane-list-filter:focus {
+  outline: 1px solid var(--rust);
+}
+
+.lane-list-box {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 8px;
+}
+
+.lane-list-row {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px;
+  border: 0;
+  border-left: 2px solid transparent;
+  background: none;
+  text-align: left;
+  color: var(--chalk);
+  cursor: pointer;
+}
+
+.lane-list-row:hover,
+.lane-list-row:focus-visible {
+  background: var(--panel);
+}
+
+.lane-list-row[aria-pressed="true"] {
+  border-left-color: var(--rust);
+  background: var(--panel);
+}
+
+.lane-list-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.lane-list-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--chalk-3);
+}
+
+.lane-list-blast {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--rust);
+}
+
+.lane-list-empty {
+  margin: 8px;
+  font-size: 12.5px;
+}
+
+/* ── What the map says ────────────────────────────────────────────────── */
+
+.sys-fact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.sys-fact {
+  min-width: 0;
+  padding: 16px 16px 14px;
+  border: 1px solid var(--rule-dark);
+  border-radius: 3px;
+  background: rgba(237, 231, 220, 0.015);
+}
+
+.sys-fact-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sys-fact-head h4 {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--chalk-2);
+}
+
+.sys-fact-value {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--chalk);
+}
+
+.sys-fact-value .sys-dim {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.sys-fact-note {
+  margin: 8px 0 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--chalk-2);
+}
+
+.sys-cycle,
+.sys-unresolved {
+  margin: 0 0 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sys-unresolved code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--partial);
+}
+
+.sys-inline {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--chalk);
+  cursor: pointer;
+}
+
+.sys-inline:hover,
+.sys-inline:focus-visible {
+  color: var(--rust);
+  text-decoration: underline;
+}
+
+.sys-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+}
+
+.sys-chip {
+  padding: 3px 7px;
+  border: 1px solid var(--rule-dark-strong);
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--chalk-2);
+}
+
+.sys-chip strong {
+  color: var(--chalk);
+  font-weight: 600;
+}
+
+.sys-routes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+
+.sys-routes li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  min-width: 0;
+}
+
+.sys-route-method {
+  flex-shrink: 0;
+  width: 52px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--rust);
+}
+
+.sys-route-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--chalk);
+}
+
+.sys-routes a,
+.sys-routes .sys-dim {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+.sys-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sys-bars li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+  min-width: 0;
+}
+
+.sys-bar-label {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--chalk);
+}
+
+.sys-bar {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.sys-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--rust);
+}
+
+.sys-bar-num {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--chalk-3);
+}
+
+.sys-run {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 12px 0 0;
+}
+
+@media (max-width: 900px) {
+  .sys-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .sys-card {
+    padding: 14px;
+  }
+
+  .sys-fact-grid,
+  .sys-lane-grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* Narrow: the PATH is what tells two `views/edit` apart, so it replaces the short name and clips
+     from the left, keeping the file name in view. */
+  .lane-list-name {
+    display: none;
+  }
+
+  .lane-list-path {
+    direction: rtl;
+    text-align: left;
+    font-size: 10.5px;
+    color: var(--chalk);
+  }
+}
+
+@media (max-width: 900px) {
+  /* No board on narrow screens, so the card itself is the selection — the bar would repeat it. */
+  .sys-selbar {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .sys-selbar {
+    bottom: 8px;
+    gap: 6px 12px;
+  }
+
+  .sys-selbar-actions {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sys-card,
+  .sys-selbar {
+    animation: none;
+  }
+}

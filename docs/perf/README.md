@@ -63,3 +63,26 @@ single-pass walk, a count-only walk and per-graph caches took the freeze to 253 
 1,075 ms), and tab switches as transitions took tab INP from 104 → 16 ms (phone CPU 352 → 40 ms).
 What remains on load is the system diagram ranking every module by its downstream count (a walk per
 module); a phone-speed CPU still freezes ~1 s once when opening Kubernetes.
+
+## After the 2026-12-02 redesign (`2026-12-02-redesign-{mobile,laptop}.json`)
+
+The landing page rebuilt (one call to action, the map beside the headline, a scroll-driven pipeline,
+a live reference checker, a numbers section) and the workbench rebuilt (header, run-in-progress
+screen, System map with sticky selection and a module card, Explore and Impact). Same harness and
+profiles, median of 3.
+
+| | before (2026-12-01) | after |
+|---|---|---|
+| landing: phone first paint · CLS | 1.75 s · 0.001 | 1.76 s · 0 |
+| landing: laptop first paint · CLS | 0.29 s · 0.005 | 0.30 s · 0 |
+| landing: page elements | 1,044 | 425 |
+| demo: result downloaded → map (phone / laptop) | 35 / 10 ms | 35 / 10 ms |
+| Kubernetes, phone CPU: file → map · longest freeze | 2.82 s · 1,075 ms | 2.16 s · 401 ms |
+| Kubernetes, laptop: file → map · longest freeze | 0.70 s · 253 ms | 0.60 s · 102 ms |
+| slowest interaction measured (any scenario) | 72 ms | 88 ms (Kubernetes, select a module, phone CPU) |
+
+The load freeze fell because the System map now reads each module's downstream count from the
+analyser's stored metrics instead of walking the graph per module (checked equal on express 216/216,
+CodeFlow 483/483 and 3,000 sampled Kubernetes modules). Bundles: entry 73.75 KB gzip, workbench chunk
+31.63 KB gzip (was 15 KB; the new System, Explore and Impact views), CSS 14.89 + 5.73 KB gzip.
+

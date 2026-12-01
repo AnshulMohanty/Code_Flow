@@ -171,6 +171,7 @@ overflow collection; `nodes` never move (`apps/api/src/services/analysisOverflow
 | Date | Change |
 |---|---|
 | 2026-11-16 | Import resolver rewritten and scored against tsc (0% → 100% of Zod's `.js`→`.ts` imports). Docker worker fixed (it exited on boot; jobs stayed queued). Load-time-only cycles. Tests parsed. Entry points filled. `verify`, `impact`, `verify_citations`, GitHub Action. (PR #4) |
+| 2026-12-02 | Redesign of the landing page and the workbench (owner's brief); API root page; wake recovery after a redeploy; stall detection with retry; Map only by default with an AI offer; tab in the URL and Back fixed; opt-in keep-alive workflow. No deterministic output change. |
 | 2026-12-01 | Frontend pass, measured: `scripts/web-perf.mjs` + `docs/perf/`; self-hosted fonts and a fixed status slot (CLS 0.302 → 0.001); lazy workbench chunk; "open result.json" (worker); virtualized searchable module lists; radial focus; single-pass cached dependents; tab transitions; streamed Q&A answers over SSE (`step`/`delta`/`citation`/`reset`/`final`). No deterministic output change. |
 | 2026-12-01 | Pre-queue cache answer (`git ls-remote`), `?view=web`, map preview while AI runs, parallel embedding batches with backoff, binary files kept out of the Q&A index (psf/requests), run links, held clicks while waking, StrictMode wake fix, snapshot trim. No deterministic output change (`ANALYZER_VERSION` stays 1.4.0); the RAG chunk-plan cache key moved to v3. |
 | 2026-11-16 | Go (scored vs `go list`), Java (scored vs javac), C/C++ (scored vs clang), tracked files never dropped by `.gitignore`, lazy grammars, two-pass connect, bundle skipping, NUL handling. Symlink containment in both file readers; `TRUST_PROXY_HOPS`. TypeScript 6: `baseUrl` removed, every tsconfig `paths` made config-relative. Upstream `legacy/`, `card/` and their tests removed; the old docs folded into this file. Dead clone-time discovery code (and its no-op `CODEFLOW_MAX_FILES`) removed. `ANALYZER_VERSION` 1.2.0. |
@@ -470,6 +471,43 @@ the JSON body; refusals before the stream keep their status codes; the OpenAI cl
 animation frame. Simulated stand-in (700 ms to first token, 25 ms per token, tool turn then answer
 turn): first step 1.38 s, first answer text 2.26 s, total 4.68 s, against 4.57 s with nothing visible
 until the end. Live numbers come after the deploy.
+
+**Live after the deploy (2026-12-02, main @ 147c04b, Render free plan).** AnshulMohanty/Code_Flow with
+AI at the new commit (533 modules), driven through the website: the map on screen at 34.1 s with the
+"AI still building" strip, the final result at 104.9 s (2026-12-01, before the preview: nothing until
+115 s). Stage times from the stored result: ingest 5.4 s, inventory 10.1 s, connect 13.4 s, synthesize
+10.3 s, Q&A index 59.8 s at the 4,000-chunk cap (77 s on 2026-12-01 with the same cap) — 22% faster,
+well short of the simulated 3×, so on 0.1 CPU the index step is only partly network-bound. psf/requests
+re-run with AI: full, 28.5 s (its Q&A had failed on the NUL byte). A streamed question on express
+("What does lib/express.js export…"): first step 4.3 s, first answer text 10.7 s, first citation
+11.8 s, final 12.4 s, answered with `lib/express.js:22-35`. Seen in the same run: the agent issued the
+same `search_code "createApplication"` four times (WORKPENDING).
+
+**Base for the 2026-12-02 redesign.** `GET /` on the API answers with a one-screen "API is running" page
+(JSON for non-browsers) instead of the 404 envelope; the website's wake check no longer stops at
+"offline" (one slow retry every 20 s while the tab is visible, so a page opened during a redeploy
+recovers); a run with no progress for 45 s is reported as stalled with a Retry; Map only is the default
+mode (AI is an opt-in on top); the open workbench tab is kept in the URL (`?tab=`); an opt-in keep-alive
+workflow (`.github/workflows/keepalive.yml`, runs only when the `KEEPALIVE_URL` repository variable is
+set).
+
+**Redesign (2026-12-02, the owner's brief; numbers in `docs/perf/README.md`).** Landing: a minimal nav
+(three anchors, one status dot, "Open workbench"), the headline beside the snapshot map in its own frame
+(no overlap), "Open the workbench" as the only call to action (the repo field, mode switch and demos
+live in the workbench), the language ribbon replaced by per-language tiles scored against each
+toolchain (README figures), "Six passes" as a scroll-driven build of the snapshot's 472 files and 1,199
+edges, "No citation, no answer" with a live in-browser reference checker on the snapshot (the
+`verify` logic; no AI answer shown), and a numbers section of sourced, animated figures; the
+"Cartograph" name is gone. Workbench: a clean header (wordmark, repo, tabs, mode, copy link, search,
+← site); a run-in-progress screen with plain-word stages, a clock, facts as they arrive, a ghost map
+and a stall notice with Try again; the System map keeps its routed board with sticky click selection
+(only that module's links lit), a selection bar and a module card, ⌘/Ctrl/Shift-click to Impact, every
+lane's modules reachable through "all", plain one-line meanings, and "What the map says" below
+(entry points, load-bearing modules, cycles, unimported files, outside packages, HTTP routes,
+languages, unresolved imports, tests, roles, this run); Explore with a large labelled map, legend,
+jump-to search and a module card; Impact as a plain answer ("N files could be affected", distance bar,
+safe-alone / API surface / tests verdicts, where the effect lands); an "Add AI" offer after a map-only
+run; the open tab in the URL; Back after "← site" returns to where the visitor came from.
 
 | Phase | Status | What is left |
 |---|---|---|

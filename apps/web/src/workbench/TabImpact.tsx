@@ -1,34 +1,30 @@
 import type { AnalysisResult } from "@codeflow/shared-types";
-import { ModuleList } from "../components/ModuleList";
-import { useMemo, useState } from "react";
-import {
-  assignLanes,
-  buildAdjacency,
-  hopTieredDependents,
-  moveImpact,
-  reachesApiSurface,
-  safeToChangeAlone,
-  testFilesReaching,
-} from "../lib/architecture";
+import { useCallback, useMemo, useState } from "react";
+import { FileList } from "../components/FileList";
+import { ModuleSearch } from "../components/ModuleSearch";
+import { assignLanes, buildAdjacency, SAFE_TO_CHANGE_MAX_AFFECTED, type HopTiers } from "../lib/architecture";
 import type { GraphModel } from "../lib/graphModel";
 import { moduleLabel } from "../lib/citation";
+import { impactReport, tiersInWords } from "../lib/impactModel";
+import { buildModuleIndex, LANE_MEANING, LANE_SHORT, mostImported, roleMapOf } from "../lib/moduleIndex";
 import { count } from "../lib/siteModel";
+import "./explore.css";
+import "./impact.css";
 
 /**
- * TAB 03 — IMPACT SIMULATOR.
+ * TAB 03 — IMPACT (redesigned 2026-12-02 on the owner's brief: "simple enough, and genuinely useful").
  *
- * `IF I CHANGE IT` / `IF I MOVE IT`, hop-tiered blast radius, and three verdict cards.
+ * Pick a module, and the tab answers in plain words: how many files a change could affect, and how
+ * far away they are (a stacked bar: directly, 2, 3, 4+ steps); then three verdicts — does it reach the
+ * API surface, which test files reach it ("run these"), is it safe to change in one go — and then
+ * WHERE the effect lands, grouped by part of the system, each list saying how long it is.
  *
- * THE TOGGLE ANSWERS TWO DIFFERENT QUESTIONS, which is why it exists. Changing a module's BEHAVIOUR
- * ripples transitively — anything downstream can be affected. Changing its PATH does not ripple at
- * all: only the files that name it directly have to be edited. Reporting the same number for both
- * would inflate a rename into a refactor, and the design's own toggle implies they differ.
+ * TWO QUESTIONS, A TOGGLE. Changing a module's BEHAVIOUR ripples transitively; changing its PATH
+ * breaks only the files that name it. Reporting one number for both would inflate a rename into a
+ * refactor.
  *
- * THE THIRD VERDICT CARD IS RELABELLED, on the owner's call. There is no coverage data and no
- * test-execution graph here, so "TESTS THAT COVER IT" is not a claim this can make. What it CAN state
- * exactly is which `role: "test"` files reach the module over the resolved import graph, with the
- * nearest hop count — a real deterministic fact under a label that does not overclaim, and the
- * caption says "by import, not coverage" so nobody reads it as the stronger thing.
+ * THE TEST CARD SAYS "BY IMPORT, NOT COVERAGE". There is no coverage data here; what is exact is which
+ * test files reach the module over the resolved import graph, and the card says so.
  */
 
 export interface TabImpactProps {
@@ -40,23 +36,12 @@ export interface TabImpactProps {
 
 type Mode = "change" | "move";
 
+const HOP_WORDS: Record<number, string> = { 1: "directly", 2: "2 steps", 3: "3 steps", 4: "4+ steps" };
+
 export function TabImpact({ result, graph, selectedId, onSelect }: TabImpactProps) {
   const [mode, setMode] = useState<Mode>("change");
 
-  const roleByPath = useMemo(
-    () => new Map((result.structure?.files ?? []).map((file) => [file.path, file.role as string])),
-    [result],
-  );
-  const roleOf = (fileId: string) => {
-    const node = graph.nodes.find((candidate) => candidate.id === fileId);
-    return node ? (roleByPath.get(node.path) ?? node.role) : undefined;
-  };
-
-  const adjacency = useMemo(() => buildAdjacency(graph), [graph]);
-  const byCentrality = useMemo(
-    () => [...graph.nodes].sort((a, b) => b.centrality - a.centrality || a.id.localeCompare(b.id)),
-    [graph],
-  );
+  const roleByPath = useMemo(() => roleMapOf(result), [result]);
   const lanes = useMemo(
     () =>
       assignLanes(
@@ -65,54 +50,73 @@ export function TabImpact({ result, graph, selectedId, onSelect }: TabImpactProp
       ),
     [graph, roleByPath, result],
   );
+  const adjacency = useMemo(() => buildAdjacency(graph), [graph]);
+  const index = useMemo(() => buildModuleIndex(graph, adjacency, roleByPath, lanes), [graph, adjacency, roleByPath, lanes]);
+  const factsById = useMemo(() => new Map(index.map((facts) => [facts.id, facts])), [index]);
+  // O(1): the test list asks it once per dependent (thousands on a Kubernetes hub).
+  const roleOf = useCallback((fileId: string) => factsById.get(fileId)?.role, [factsById]);
+  const quickPicks = useMemo(() => mostImported(index, 6), [index]);
 
-  // Default to the most central module, so the tab is useful on arrival rather than empty. It is a
-  // real pick from real metrics, not a hardcoded example.
-  const fallback = result.metrics?.keyFiles?.[0] ?? graph.nodes[0]?.id ?? null;
-  const active = selectedId ?? fallback;
+  // Default to the most central module, so the tab answers something on arrival. A real pick from
+  // real metrics, not a hardcoded example.
+  const fallback = result.metrics?.keyFiles?.find((fileId) => factsById.has(fileId)) ?? graph.nodes[0]?.id ?? null;
+  const active = selectedId && factsById.has(selectedId) ? selectedId : fallback;
+  const report = useMemo(
+    () => (active ? impactReport(adjacency, lanes, roleOf, active) : null),
+    [adjacency, lanes, roleOf, active],
+  );
 
-  if (graph.nodes.length === 0 || !active) {
+  if (graph.nodes.length === 0 || !active || !report) {
     return (
       <div className="empty">
         <p className="empty-title">Nothing to simulate</p>
-        <p className="empty-body">
-          This run resolved no dependency graph, so there is no blast radius to compute.
-        </p>
+        <p className="empty-body">This run resolved no dependency graph, so there is no blast radius to compute.</p>
       </div>
     );
   }
 
-  const tiers = hopTieredDependents(adjacency, active);
-  const move = moveImpact(adjacency, active);
-  const api = reachesApiSurface(adjacency, active, lanes);
-  const tests = testFilesReaching(adjacency, active, roleOf);
-  const safe = safeToChangeAlone(tiers);
-  const lane = lanes.byFileId.get(active)?.lane ?? "unclassified";
-
-  // In MOVE mode the tiers collapse to one: only direct references break. Presented as a real single
-  // tier rather than as four tiers with three empty ones, because three empty tiers would read as
-  // "we checked and found nothing" when the truth is "there is nothing to check past hop 1".
-  const maxCount = Math.max(1, ...tiers.tiers.map((tier) => tier.fileIds.length));
+  const facts = factsById.get(active)!;
+  const { tiers, move, api, safe, tests } = report;
+  const hopOf = (fileId: string) => {
+    for (const group of report.byLane) {
+      const hops = group.hops.get(fileId);
+      if (hops !== undefined) return HOP_WORDS[hops];
+    }
+    return "";
+  };
 
   return (
-    <>
-      <p className="wb-step">Impact simulator</p>
-      <div className="wb-head">
-        <h2 className="display display-m">{moduleLabel(active)}</h2>
-        <p className="wb-head-note">
-          {active} · {lane} · {roleOf(active) ?? "unknown role"}
-        </p>
-      </div>
+    <div className="ip">
+      <aside className="xp-panel ip-pick" aria-labelledby="ip-pick-title">
+        <h3 className="xp-title" id="ip-pick-title">
+          Pick a module
+        </h3>
+        <ModuleSearch
+          index={index}
+          selectedId={active}
+          onPick={onSelect}
+          quickPicks={quickPicks}
+          quickTitle="Most imported — a good place to start"
+          placeholder={`Search ${count(index.length)} modules by path`}
+        />
+      </aside>
 
-      <div className="impact">
-        <div className="explore-col">
-          <p className="panel-label">Pick a module ./</p>
-          {/* Every module, most central first, searchable and virtualized (was the top 80). */}
-          <ModuleList items={byCentrality} selectedId={active} onSelect={onSelect} />
-        </div>
+      <div className="ip-main">
+        <section className="xp-panel ip-answer" aria-labelledby="ip-module">
+          <p className="ip-kicker">If you {mode === "change" ? "change" : "move or rename"}</p>
+          <h2 className="ip-module" id="ip-module">
+            {facts.label}
+          </h2>
+          <p className="xp-card-path">{facts.id}</p>
+          <p className="xp-tags">
+            <span className="xp-tag" title={LANE_MEANING[facts.lane]}>
+              {LANE_SHORT[facts.lane]}
+            </span>
+            <span className="xp-tag">{facts.role}</span>
+            <span className="xp-tag">{count(facts.loc)} LOC</span>
+          </p>
 
-        <div className="explore-col">
-          <div className="toggle" role="group" aria-label="Impact mode">
+          <div className="toggle" role="group" aria-label="What kind of change">
             <button type="button" aria-pressed={mode === "change"} onClick={() => setMode("change")}>
               If I change it
             </button>
@@ -122,120 +126,138 @@ export function TabImpact({ result, graph, selectedId, onSelect }: TabImpactProp
           </div>
 
           {mode === "change" ? (
-            <div className="tiers">
-              {tiers.tiers.map((tier) => (
-                <div className="tier" key={tier.hops}>
-                  <div>
-                    <p className="tier-label">{tier.label}</p>
-                    <p className="tier-count">{count(tier.fileIds.length)}</p>
-                  </div>
-                  <div>
-                    <div
-                      className="tier-bar"
-                      data-empty={tier.fileIds.length === 0}
-                      style={{ width: `${Math.max(2, (tier.fileIds.length / maxCount) * 100)}%` }}
-                    />
-                    <div className="chips">
-                      {tier.fileIds.slice(0, 8).map((fileId) => (
-                        <button
-                          type="button"
-                          key={fileId}
-                          className="chip"
-                          onClick={() => onSelect(fileId)}
-                          title={fileId}
-                        >
-                          {moduleLabel(fileId)}
-                        </button>
-                      ))}
-                      {tier.fileIds.length > 8 ? (
-                        <span className="chip-count mono">+{count(tier.fileIds.length - 8)}</span>
-                      ) : null}
-                      {tier.fileIds.length === 0 ? (
-                        <span className="chip-count mono">nothing at this distance</span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <>
+              <p className="ip-big">
+                <span className="ip-num">{count(tiers.total)}</span> file{tiers.total === 1 ? "" : "s"} could be affected
+              </p>
+              <p className="ip-sub">{tiersInWords(tiers)}</p>
+              <TierBar tiers={tiers} />
+            </>
           ) : (
-            <div className="tiers">
-              <div className="tier">
-                <div>
-                  <p className="tier-label">Must edit</p>
-                  <p className="tier-count">{count(move.filesToEdit)}</p>
-                </div>
-                <div>
-                  <div className="tier-bar" style={{ width: "100%" }} />
-                  <div className="chips">
-                    {move.directImporters.slice(0, 12).map((fileId) => (
-                      <button type="button" key={fileId} className="chip" onClick={() => onSelect(fileId)} title={fileId}>
-                        {moduleLabel(fileId)}
-                      </button>
-                    ))}
-                    {move.directImporters.length === 0 ? (
-                      <span className="chip-count mono">nothing names this module directly</span>
-                    ) : null}
-                  </div>
-                  <p className="verdict-note">
-                    A path change breaks only DIRECT references, so the {count(tiers.total)} module
-                    {tiers.total === 1 ? "" : "s"} in the change-impact radius are unaffected by a move.
-                    {move.ownImports.length > 0
-                      ? ` This module's own ${count(move.ownImports.length)} import${move.ownImports.length === 1 ? "" : "s"} are relative and change with it.`
-                      : ""}
-                  </p>
-                </div>
-              </div>
-            </div>
+            <>
+              <p className="ip-big">
+                <span className="ip-num">{count(move.filesToEdit)}</span> file{move.filesToEdit === 1 ? "" : "s"} need an edit
+              </p>
+              <p className="ip-sub">
+                A path change breaks only DIRECT references, so the {count(tiers.total)} module
+                {tiers.total === 1 ? "" : "s"} in the change-impact radius are unaffected by a move.
+                {move.ownImports.length > 0
+                  ? ` This module's own ${count(move.ownImports.length)} import${move.ownImports.length === 1 ? "" : "s"} are relative and change with it.`
+                  : ""}
+              </p>
+              <h4 className="xp-list-title">
+                Files that name it directly <span className="xp-title-note">{count(move.directImporters.length)}</span>
+              </h4>
+              <FileList ids={move.directImporters} onPick={onSelect} initial={8} empty="Nothing names this module directly — moving it breaks no import." />
+            </>
           )}
+        </section>
 
-          <div className="verdicts">
-            <div className="verdict">
-              <p className="verdict-label">Reaches API surface</p>
-              <p className="verdict-value" data-tone={api.reaches ? "yes" : "ok"}>
-                <span aria-hidden="true">{api.reaches ? "✕" : "✓"}</span>
-                {api.reaches
-                  ? `yes — ${api.via.map(moduleLabel).join(", ")}`
-                  : "no — internal to this repository"}
-              </p>
-              <p className="verdict-note">
-                {api.reaches
-                  ? `Nearest at ${api.nearestHops} hop${api.nearestHops === 1 ? "" : "s"}. The application lane is what something outside the repo can call.`
-                  : "Nothing in the application lane depends on it, at any distance."}
-              </p>
-            </div>
-
-            <div className="verdict">
-              {/* RELABELLED. See the module note: no coverage source exists, so the card states the
-                  import-reachability fact and names the limitation instead of implying coverage. */}
-              <p className="verdict-label">Test files that reach it</p>
-              <p className="verdict-value" data-tone={tests.count > 0 ? "ok" : "unknown"}>
-                <span aria-hidden="true">{tests.count > 0 ? "✓" : "—"}</span>
-                {tests.count > 0
-                  ? `${count(tests.count)} file${tests.count === 1 ? "" : "s"} · nearest ${tests.nearestHops} hop${tests.nearestHops === 1 ? "" : "s"}`
-                  : "no test file reaches it"}
-              </p>
-              <p className="verdict-note">
-                By import reachability, NOT coverage — this analysis has no coverage data, and an
-                import does not prove a code path is exercised.
-                {tests.fileIds.length > 0 ? ` ${tests.fileIds.map(moduleLabel).join(", ")}.` : ""}
-              </p>
-            </div>
-
-            <div className="verdict">
-              <p className="verdict-label">Safe to change alone</p>
-              <p className="verdict-value" data-tone={safe.safe ? "ok" : "yes"}>
-                <span aria-hidden="true">{safe.safe ? "✓" : "✕"}</span>
-                {safe.advice}
-              </p>
-              <p className="verdict-note">
-                {count(safe.affected)} module{safe.affected === 1 ? "" : "s"} in the transitive radius. The
-                threshold is a judgement; the count is exact.
-              </p>
-            </div>
+        <section className="ip-verdicts" aria-label="Verdicts">
+          <div className="ip-verdict" data-tone={safe.safe ? "ok" : "warn"}>
+            <p className="ip-verdict-label">Safe to change alone</p>
+            <p className="ip-verdict-value">
+              <span aria-hidden="true">{safe.safe ? "✓" : "!"}</span> {safe.safe ? "Yes" : "No — stage it"}
+            </p>
+            <p className="ip-verdict-note">
+              {safe.affected === 0
+                ? "Nothing depends on it."
+                : `${count(safe.affected)} module${safe.affected === 1 ? "" : "s"} depend on it. Up to ${SAFE_TO_CHANGE_MAX_AFFECTED} is treated as reviewable in one change — a judgement; the count is exact.`}
+            </p>
           </div>
-        </div>
+
+          <div className="ip-verdict" data-tone={api.reaches ? "warn" : "ok"}>
+            <p className="ip-verdict-label">Reaches the API surface</p>
+            <p className="ip-verdict-value">
+              <span aria-hidden="true">{api.reaches ? "!" : "✓"}</span> {api.reaches ? "Yes" : "No — internal"}
+            </p>
+            <p className="ip-verdict-note">
+              {api.reaches
+                ? `Something outside the repository could notice: ${api.via.map(moduleLabel).join(", ")}${api.nearestHops ? ` (nearest ${api.nearestHops} step${api.nearestHops === 1 ? "" : "s"} away)` : " (it is on the surface itself)"}.`
+                : "No file in the application / API lane depends on it, at any distance."}
+            </p>
+          </div>
+
+          <div className="ip-verdict" data-tone={tests.fileIds.length > 0 ? "ok" : "unknown"}>
+            <p className="ip-verdict-label">Test files that reach it</p>
+            <p className="ip-verdict-value">
+              <span aria-hidden="true">{tests.fileIds.length > 0 ? "✓" : "—"}</span>{" "}
+              {tests.fileIds.length > 0
+                ? `${count(tests.fileIds.length)} — run these`
+                : "none reach it"}
+            </p>
+            {tests.fileIds.length > 0 ? (
+              <FileList ids={tests.fileIds} onPick={onSelect} initial={4} meta={hopOf} />
+            ) : null}
+            <p className="ip-verdict-note">
+              By import reachability, NOT coverage — this analysis has no coverage data, and an import does
+              not prove a code path is exercised.
+            </p>
+          </div>
+        </section>
+
+        {mode === "change" ? (
+          <section className="xp-panel ip-groups" aria-labelledby="ip-groups-title">
+            <h3 className="xp-title" id="ip-groups-title">
+              Where the effect lands
+              <span className="xp-title-note">by part of the system · pick a file to see its own impact</span>
+            </h3>
+            {report.byLane.length === 0 ? (
+              <p className="xp-empty">Nothing depends on {facts.label}, so a change stays inside it.</p>
+            ) : (
+              <div className="ip-lanes">
+                {report.byLane.map((group) => (
+                  <div className="ip-lane" key={group.lane}>
+                    <p className="ip-lane-head" title={LANE_MEANING[group.lane]}>
+                      <span className="ip-lane-name">{LANE_SHORT[group.lane]}</span>
+                      <span className="ip-lane-count">
+                        {count(group.total)} file{group.total === 1 ? "" : "s"}
+                        {group.direct > 0 ? ` · ${count(group.direct)} directly` : ""}
+                      </span>
+                    </p>
+                    <FileList
+                      ids={group.fileIds}
+                      onPick={onSelect}
+                      initial={5}
+                      meta={(fileId) => HOP_WORDS[group.hops.get(fileId) ?? 4]}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : null}
       </div>
-    </>
+    </div>
+  );
+}
+
+/** The tiers as one stacked bar — the share of the effect at each distance — with its key. */
+function TierBar({ tiers }: { tiers: HopTiers }) {
+  if (tiers.total === 0) return <p className="ip-sub">A change to it stays inside it.</p>;
+  return (
+    <div className="ip-bar-wrap">
+      <div className="ip-bar" role="img" aria-label={tiersInWords(tiers)}>
+        {tiers.tiers
+          .filter((tier) => tier.fileIds.length > 0)
+          .map((tier) => (
+            <span
+              key={tier.hops}
+              className="ip-bar-seg"
+              data-hops={tier.hops}
+              style={{ flexGrow: tier.fileIds.length }}
+              title={`${count(tier.fileIds.length)} ${HOP_WORDS[tier.hops]}`}
+            />
+          ))}
+      </div>
+      <p className="ip-bar-key">
+        {tiers.tiers.map((tier) => (
+          <span key={tier.hops} className="ip-bar-key-item" data-empty={tier.fileIds.length === 0}>
+            <span className="ip-bar-swatch" data-hops={tier.hops} aria-hidden="true" />
+            {HOP_WORDS[tier.hops]} <strong>{count(tier.fileIds.length)}</strong>
+          </span>
+        ))}
+      </p>
+    </div>
   );
 }

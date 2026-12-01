@@ -1,0 +1,272 @@
+/* ============================================================================
+   TAB 03 — IMPACT (2026-12-02). Picker on the left; on the right the answer in
+   plain words, three verdicts, and where the effect lands by part of the system.
+   Panel, title, tag and list styles come from explore.css.
+   ============================================================================ */
+
+.ip {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.8fr) minmax(0, 2fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ip-main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.ip-pick {
+  position: sticky;
+  top: 16px;
+}
+
+.ip-kicker {
+  margin: 0 0 6px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--rust);
+}
+
+.ip-module {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: clamp(26px, 3.2vw, 40px);
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+  color: var(--chalk);
+  overflow-wrap: anywhere;
+}
+
+.ip-answer .toggle {
+  margin: 20px 0 0;
+}
+
+.ip-big {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 22px 0 0;
+  font-family: var(--sans);
+  font-size: clamp(16px, 1.6vw, 20px);
+  color: var(--chalk);
+}
+
+.ip-num {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: clamp(44px, 5.6vw, 72px);
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  color: var(--rust);
+}
+
+.ip-sub {
+  margin: 10px 0 0;
+  max-width: 68ch;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--chalk-2);
+}
+
+/* The tiers as one stacked bar: nearest is the strongest colour. */
+.ip-bar-wrap {
+  margin-top: 18px;
+}
+
+.ip-bar {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.ip-bar-seg {
+  min-width: 4px;
+  flex-basis: 0;
+}
+
+.ip-bar-seg[data-hops="1"],
+.ip-bar-swatch[data-hops="1"] {
+  background: var(--rust);
+}
+
+.ip-bar-seg[data-hops="2"],
+.ip-bar-swatch[data-hops="2"] {
+  background: rgba(196, 112, 95, 0.62);
+}
+
+.ip-bar-seg[data-hops="3"],
+.ip-bar-swatch[data-hops="3"] {
+  background: rgba(196, 112, 95, 0.36);
+}
+
+.ip-bar-seg[data-hops="4"],
+.ip-bar-swatch[data-hops="4"] {
+  background: rgba(237, 231, 220, 0.22);
+}
+
+.ip-bar-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 10px 0 0;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  color: var(--chalk-2);
+}
+
+.ip-bar-key-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ip-bar-key-item strong {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--chalk);
+}
+
+.ip-bar-key-item[data-empty="true"] {
+  opacity: 0.45;
+}
+
+.ip-bar-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+/* ── Verdicts ─────────────────────────────────────────────────────────────── */
+
+.ip-verdicts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+}
+
+.ip-verdict {
+  padding: 16px 18px;
+  border: 1px solid var(--rule-dark);
+  border-top: 3px solid var(--rule-dark-strong);
+  border-radius: 3px;
+  background: var(--void-2);
+  min-width: 0;
+}
+
+.ip-verdict[data-tone="ok"] {
+  border-top-color: var(--live);
+}
+
+.ip-verdict[data-tone="warn"] {
+  border-top-color: var(--partial);
+}
+
+.ip-verdict-label {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  color: var(--chalk-3);
+}
+
+.ip-verdict-value {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 6px 0 0;
+  font-family: var(--sans);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--chalk);
+}
+
+.ip-verdict[data-tone="ok"] .ip-verdict-value span {
+  color: var(--live);
+}
+
+.ip-verdict[data-tone="warn"] .ip-verdict-value span {
+  color: var(--partial);
+}
+
+.ip-verdict-note {
+  margin: 10px 0 0;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--chalk-2);
+}
+
+.ip-verdict .flist {
+  margin-top: 10px;
+}
+
+/* ── Where the effect lands ───────────────────────────────────────────────── */
+
+.ip-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.ip-lane {
+  padding: 12px 12px 14px;
+  border-radius: 3px;
+  background: var(--panel);
+  min-width: 0;
+}
+
+.ip-lane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+}
+
+.ip-lane-name {
+  font-family: var(--sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--chalk);
+}
+
+.ip-lane-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--chalk-3);
+}
+
+.ip-lane .flist-row:hover,
+.ip-lane .msearch-row:hover {
+  background: var(--panel-2);
+}
+
+@media (max-width: 1080px) {
+  .ip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ip-pick {
+    position: static;
+  }
+
+  /* The suggestions shrink to three on a narrow screen, so the answer is not pushed off it. */
+  .ip-pick .msearch-list[data-quick="true"] li:nth-child(n + 4) {
+    display: none;
+  }
+
+  .ip-pick .msearch-list[data-quick="true"] .msearch-path {
+    display: none;
+  }
+}

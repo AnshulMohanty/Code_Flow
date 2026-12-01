@@ -60,7 +60,9 @@ export interface RadialLayout {
 /** Rings, including the centre. More than this and the outer rings crowd. */
 export const RADIAL_RINGS = 5;
 /** How many nodes get a text label. The most foundational ones that have room — the rest are dots. */
-export const RADIAL_LABELS = 8;
+export const RADIAL_LABELS = 12;
+/** Labels while a module is focused: the module and as many neighbours as fit. */
+export const RADIAL_FOCUS_LABELS = 16;
 /** Nodes drawn. Beyond this the picture stops being readable; the count shown is always the FULL
  *  one, so "31 modules" never becomes "31 modules, some of which we drew". */
 export const RADIAL_MAX_NODES = 64;
@@ -77,23 +79,8 @@ export function radialLayout(model: GraphModel, size = 560, focus: string | null
   const centre = size / 2;
   const maxRadius = centre * 0.86;
 
-  const fanIn = new Map<string, number>();
-  const fanOut = new Map<string, number>();
-  for (const node of model.nodes) {
-    fanIn.set(node.id, 0);
-    fanOut.set(node.id, 0);
-  }
-  for (const link of model.links) {
-    fanIn.set(link.target, (fanIn.get(link.target) ?? 0) + 1);
-    fanOut.set(link.source, (fanOut.get(link.source) ?? 0) + 1);
-  }
-
-  // Most foundational first. The tie-break is the file id, so the order — and therefore every
-  // position — is identical across runs.
-  const ranked = [...model.nodes].sort(
-    (a, b) => (fanIn.get(b.id) ?? 0) - (fanIn.get(a.id) ?? 0) || a.id.localeCompare(b.id),
-  );
-  const drawn = pickDrawn(ranked, model, focus);
+  const { fanIn, fanOut, ranked, neighbours } = graphIndex(model);
+  const drawn = pickDrawn(ranked, neighbours, focus);
 
   // Ring by RANK. Rank rather than raw fan-in because one hub with 200 importers would otherwise put
   // every other module on the rim and the rings would encode nothing. Ring k takes a share
@@ -141,19 +128,12 @@ export function radialLayout(model: GraphModel, size = 560, focus: string | null
 
   // Labels: the most foundational nodes, in rank order, each only if its label box clears every
   // label already placed — a pile of overlapping names in the centre reads as nothing at all.
-  const boxes: Array<{ x: number; y: number; w: number }> = [];
-  for (const node of nodes) {
-    if (boxes.length >= RADIAL_LABELS) break;
-    // Label width in layout units: 12px Martian Mono advances ~7.9 units a character.
-    const w = node.label.length * 7.9 + 4;
-    const x = node.labelAnchor === "start" ? node.x + node.radius + 5 : node.x - node.radius - 5 - w;
-    const clear =
-      x > 4 &&
-      x + w < size - 4 &&
-      boxes.every((box) => x + w + 6 < box.x || x > box.x + box.w + 6 || Math.abs(node.y - box.y) > 16);
-    if (!clear) continue;
-    boxes.push({ x, y: node.y, w });
-    node.labelled = true;
+  for (const [id, anchor] of placeLabels(nodes, size, RADIAL_LABELS, { obstacles: nodes })) {
+    const node = nodes.find((candidate) => candidate.id === id);
+    if (node) {
+      node.labelled = true;
+      node.labelAnchor = anchor;
+    }
   }
 
   const drawnIds = new Set(nodes.map((node) => node.id));
@@ -181,6 +161,60 @@ export function radialLayout(model: GraphModel, size = 560, focus: string | null
   return { nodes, edges, rings, size };
 }
 
+/**
+ * Which of `candidates` get a text label, in the order given: each one only if its label box clears
+ * every label already placed (and the board's edge). Used for the resting labels (most foundational
+ * first) and for a focused module (the module first, then its neighbours) — so focusing a hub with
+ * thirty neighbours labels the ones that fit instead of printing thirty names on top of each other.
+ */
+export function placeLabels(
+  candidates: readonly RadialNode[],
+  size: number,
+  max: number,
+  options: { obstacles?: readonly RadialNode[]; force?: string | null } = {},
+): Map<string, "start" | "end"> {
+  const boxes: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+  const placed = new Map<string, "start" | "end">();
+  const obstacles = options.obstacles ?? [];
+  // Layout units: the graph's labels are 13px Martian Mono, ~8.6 units a character; a line is ~16
+  // units tall around the dot's centre line (the text sits on node.y + 4).
+  const boxFor = (node: RadialNode, anchor: "start" | "end") => {
+    const w = node.label.length * 8.6 + 4;
+    const left = anchor === "start" ? node.x + node.radius + 5 : node.x - node.radius - 5 - w;
+    return { left, right: left + w, top: node.y - 11, bottom: node.y + 5 };
+  };
+  const hitsDot = (box: { left: number; right: number; top: number; bottom: number }, self: string) =>
+    obstacles.some((other) => {
+      if (other.id === self) return false;
+      const nearX = Math.max(box.left, Math.min(other.x, box.right));
+      const nearY = Math.max(box.top, Math.min(other.y, box.bottom));
+      return (other.x - nearX) ** 2 + (other.y - nearY) ** 2 < (other.radius + 2) ** 2;
+    });
+  const clear = (box: { left: number; right: number; top: number; bottom: number }, self: string) =>
+    box.left > 2 &&
+    box.right < size - 2 &&
+    boxes.every((other) => box.right + 6 < other.left || box.left > other.right + 6 || box.bottom + 2 < other.top || box.top > other.bottom + 2) &&
+    !hitsDot(box, self);
+
+  for (const node of candidates) {
+    if (placed.size >= max) break;
+    const opposite: "start" | "end" = node.labelAnchor === "start" ? "end" : "start";
+    // The side facing outward first; the other side when it does not fit (a node near the rim).
+    const sides: Array<"start" | "end"> = [node.labelAnchor, opposite];
+    const anchor = sides.find((side) => clear(boxFor(node, side), node.id));
+    if (anchor) {
+      boxes.push(boxFor(node, anchor));
+      placed.set(node.id, anchor);
+    } else if (node.id === options.force) {
+      // The focused module is always named, on whichever side has more room.
+      const side: "start" | "end" = node.x > size / 2 ? "end" : "start";
+      boxes.push(boxFor(node, side));
+      placed.set(node.id, side);
+    }
+  }
+  return placed;
+}
+
 /** Ring 0 sits off the exact centre so its few nodes do not stack into one dot. */
 function ringRadius(ring: number, maxRadius: number): number {
   return ring === 0 ? maxRadius * 0.17 : maxRadius * (0.17 + (0.83 * ring) / (RADIAL_RINGS - 1));
@@ -200,14 +234,12 @@ export function radialFocus(model: GraphModel, fileId: string | null): { nodes: 
   if (!fileId) return { nodes: new Set(), edges: new Set() };
   const nodes = new Set<string>([fileId]);
   const edges = new Set<string>();
-  for (const link of model.links) {
-    if (link.source === fileId) {
-      nodes.add(link.target);
-      edges.add(edgeKey(link.source, link.target));
-    } else if (link.target === fileId) {
-      nodes.add(link.source);
-      edges.add(edgeKey(link.source, link.target));
-    }
+  // From the per-model index: the module's own links, not a pass over every link in the repository
+  // (this runs on every hover).
+  for (const link of graphIndex(model).links.get(fileId) ?? []) {
+    nodes.add(link.source);
+    nodes.add(link.target);
+    edges.add(edgeKey(link.source, link.target));
   }
   return { nodes, edges };
 }
@@ -227,16 +259,60 @@ export function edgeKey(from: string, to: string): string {
   return `${from}${EDGE_KEY_SEPARATOR}${to}`;
 }
 
+interface GraphIndex {
+  fanIn: Map<string, number>;
+  fanOut: Map<string, number>;
+  /** Most foundational first; ties by file id, so every position is identical across runs. */
+  ranked: GraphModelNode[];
+  /** Direct neighbours (either direction) per module, and the links touching it. */
+  neighbours: Map<string, Set<string>>;
+  links: Map<string, GraphModel["links"]>;
+}
+
+const GRAPH_INDEX = new WeakMap<GraphModel, GraphIndex>();
+
+/**
+ * Fan-in/out, the ranking and a neighbour index — computed ONCE per model (2026-12-02). They used to
+ * be rebuilt on every focus: on Kubernetes (26,727 modules, 77,119 links) that was a full sort and two
+ * passes over every link per click, and focusing a module at a phone's CPU speed took 184 ms.
+ */
+function graphIndex(model: GraphModel): GraphIndex {
+  const cached = GRAPH_INDEX.get(model);
+  if (cached) return cached;
+  const fanIn = new Map<string, number>();
+  const fanOut = new Map<string, number>();
+  const neighbours = new Map<string, Set<string>>();
+  const links = new Map<string, GraphModel["links"]>();
+  for (const node of model.nodes) {
+    fanIn.set(node.id, 0);
+    fanOut.set(node.id, 0);
+  }
+  const touch = (id: string, other: string, link: GraphModel["links"][number]) => {
+    let set = neighbours.get(id);
+    if (!set) neighbours.set(id, (set = new Set()));
+    set.add(other);
+    let list = links.get(id);
+    if (!list) links.set(id, (list = []));
+    list.push(link);
+  };
+  for (const link of model.links) {
+    fanIn.set(link.target, (fanIn.get(link.target) ?? 0) + 1);
+    fanOut.set(link.source, (fanOut.get(link.source) ?? 0) + 1);
+    touch(link.source, link.target, link);
+    if (link.target !== link.source) touch(link.target, link.source, link);
+  }
+  const ranked = [...model.nodes].sort((a, b) => (fanIn.get(b.id) ?? 0) - (fanIn.get(a.id) ?? 0) || a.id.localeCompare(b.id));
+  const index = { fanIn, fanOut, ranked, neighbours, links };
+  GRAPH_INDEX.set(model, index);
+  return index;
+}
+
 /** The top of the ranking, with the focus and its neighbours swapped in when they are not already. */
-function pickDrawn(ranked: GraphModelNode[], model: GraphModel, focus: string | null): GraphModelNode[] {
+function pickDrawn(ranked: GraphModelNode[], neighbourIndex: Map<string, Set<string>>, focus: string | null): GraphModelNode[] {
   const top = ranked.slice(0, RADIAL_MAX_NODES);
   if (!focus || ranked.length <= RADIAL_MAX_NODES) return top;
   const topIds = new Set(top.map((node) => node.id));
-  const neighbours = new Set<string>();
-  for (const link of model.links) {
-    if (link.source === focus) neighbours.add(link.target);
-    if (link.target === focus) neighbours.add(link.source);
-  }
+  const neighbours = neighbourIndex.get(focus) ?? new Set<string>();
   const focusNode = ranked.find((node) => node.id === focus);
   if (!focusNode) return top;
   const extra = [

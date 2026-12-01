@@ -56,7 +56,8 @@ async function analyze(value: string) {
 }
 
 beforeEach(() => {
-  window.location.hash = "";
+  // The repo field and the mode switch live in the workbench; the landing page only links to it.
+  window.location.hash = "workbench";
   vi.stubGlobal("EventSource", undefined);
 });
 
@@ -66,13 +67,26 @@ afterEach(() => {
 });
 
 describe("the mode switch sends withAi", () => {
-  it("defaults to Map + AI when the server has AI, and sends withAi: true", async () => {
+  it("defaults to Map only even when the server has AI (AI is opted into), and sends withAi: false", async () => {
     const bodies = stub(metaWith(AI_ON));
     render(<App />);
-    await waitFor(() => expect(screen.getByRole("radio", { name: /Map \+ AI/i })).toBeChecked());
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Map only/i })).toBeChecked());
+    expect(screen.getByRole("radio", { name: /Map \+ AI/i })).not.toBeDisabled();
     await analyze("acme/repo");
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toMatchObject({ owner: "acme", repo: "repo", withAi: true });
+    expect(bodies[0]).toMatchObject({ owner: "acme", repo: "repo", withAi: false });
+  });
+
+  it("sends withAi: true after the visitor picks Map + AI", async () => {
+    const bodies = stub(metaWith(AI_ON));
+    render(<App />);
+    const ai = await waitFor(() => screen.getByRole("radio", { name: /Map \+ AI/i }));
+    await waitFor(() => expect(ai).not.toBeDisabled());
+    fireEvent.click(ai);
+    expect(ai).toBeChecked();
+    await analyze("acme/repo");
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ withAi: true });
   });
 
   it("sends withAi: false after the visitor picks Map only", async () => {
@@ -99,9 +113,11 @@ describe("the mode switch sends withAi", () => {
   it("shows the chosen mode in the nav badge, with the server's chat model", async () => {
     stub(metaWith(AI_ON));
     render(<App />);
-    await waitFor(() => expect(document.querySelector(".nav .mode-badge")).toHaveTextContent("AI · gpt-4.1-mini"));
-    fireEvent.click(screen.getByRole("radio", { name: /Map only/i }));
-    expect(document.querySelector(".nav .mode-badge")).toHaveTextContent("Map only");
+    await waitFor(() => expect(document.querySelector(".wb-bar .mode-badge")).toHaveTextContent("Map only"));
+    const ai = screen.getByRole("radio", { name: /Map \+ AI/i });
+    await waitFor(() => expect(ai).not.toBeDisabled());
+    fireEvent.click(ai);
+    expect(document.querySelector(".wb-bar .mode-badge")).toHaveTextContent("AI · gpt-4.1-mini");
   });
 });
 
@@ -128,7 +144,9 @@ describe("the daily AI cap", () => {
       body: { error: { code: "DAILY_LIMIT", message: "You have used today's 3 AI analyses.", details: { limit: 3 } } },
     });
     render(<App />);
-    await waitFor(() => expect(screen.getByRole("radio", { name: /Map \+ AI/i })).toBeChecked());
+    const ai = await waitFor(() => screen.getByRole("radio", { name: /Map \+ AI/i }));
+    await waitFor(() => expect(ai).not.toBeDisabled());
+    fireEvent.click(ai);
     await analyze("acme/repo");
     // The analyze call moves the visitor to the workbench, which states the limit there.
     const alert = await waitFor(() => screen.getAllByRole("alert").find((el) => /Daily limit reached/.test(el.textContent ?? ""))!);
@@ -160,13 +178,17 @@ describe("result banners are in plain words", () => {
       createdAt: "2026-11-25T00:00:00.000Z",
       updatedAt: "2026-11-25T00:00:05.000Z",
     };
+    const bodies: unknown[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.endsWith("/health")) return new Response("{}", { status: 200 });
         if (url.includes("/api/meta")) return new Response(JSON.stringify(metaWith(AI_ON)), { status: 200 });
-        if (url.includes("/api/analyze")) return new Response(JSON.stringify({ jobId: "job-1", status: "queued", message: "q" }), { status: 202 });
+        if (url.includes("/api/analyze")) {
+          bodies.push(JSON.parse(String(init?.body ?? "{}")));
+          return new Response(JSON.stringify({ jobId: "job-1", status: "queued", message: "q" }), { status: 202 });
+        }
         if (url.includes("/api/job/job-1")) return new Response(JSON.stringify(job), { status: 200 });
         if (url.includes("/api/result/job-1")) return new Response(JSON.stringify(result), { status: 200 });
         throw new Error(`unrouted ${url}`);
@@ -175,11 +197,19 @@ describe("result banners are in plain words", () => {
     render(<App />);
     await analyze("acme/repo");
     await waitFor(() => expect(screen.getByRole("tab", { name: /01 SYSTEM/ })).toBeInTheDocument(), { timeout: 4000 });
-    expect(screen.getByText("Map only — no AI was used. Switch to Map + AI to add the guide and Q&A.")).toBeInTheDocument();
+    // On a server WITH AI, the map-only result offers AI as a card with one button (2026-12-02),
+    // instead of a banner telling the visitor to find the switch.
+    expect(screen.getByText("This is the map only — no AI was used.")).toBeInTheDocument();
+    expect(screen.queryByText("Map only — no AI was used. Switch to Map + AI to add the guide and Q&A.")).not.toBeInTheDocument();
     expect(
       screen.getByText("AI is unavailable right now (limit or credit reached). The map is complete."),
     ).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/ANTHROPIC_API_KEY|GEMINI_API_KEY|withAi=false/);
+
+    // The one button runs the same repository again WITH AI, whatever the switch says.
+    fireEvent.click(screen.getByRole("button", { name: /Add AI guide \+ Q&A/i }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toMatchObject({ owner: "acme", repo: "repo", withAi: true });
   });
 });
 

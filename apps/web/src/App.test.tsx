@@ -70,6 +70,10 @@ function stubFetch(routes: Record<string, unknown>, options: { metaFails?: boole
  * that clicked a disabled button would be asserting against a UI nobody can drive.
  */
 async function startAnalysis(value: string) {
+  // The landing page's only call to action is the workbench (2026-12-02); analysing starts there.
+  if (!screen.queryByLabelText(/GitHub repository/i)) {
+    fireEvent.click(screen.getAllByRole("button", { name: /Open (the )?workbench/i })[0]);
+  }
   const button = await waitFor(() => screen.getByRole("button", { name: /^Analyze$/ }));
   fireEvent.change(screen.getByLabelText(/GitHub repository/i), { target: { value } });
   fireEvent.click(button);
@@ -102,44 +106,33 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-describe("the marketing site, before any analysis", () => {
-  it("renders the headline and the repo field", async () => {
+describe("the landing page, before any analysis", () => {
+  it("renders the headline and ONE call to action — the workbench, not a repo field", async () => {
     vi.stubGlobal("fetch", stubFetch({}));
     render(<App />);
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/See what breaks/i);
-    expect(screen.getByLabelText(/GitHub repository/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/GitHub repository/i)).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Open (the )?workbench/i }).length).toBeGreaterThan(0);
   });
 
-  it("shows FOUR em-dashes in the numbers section — nothing has been measured", async () => {
-    // The correct first screenshot for a page about measured numbers with nothing to measure.
+  it("states only measured numbers, each with where it was measured", async () => {
     vi.stubGlobal("fetch", stubFetch({}));
     render(<App />);
-    const numbers = document.getElementById("numbers")!;
-    const stats = numbers.querySelectorAll(".stat");
-    expect(stats).toHaveLength(4);
-    for (const stat of stats) {
-      expect(stat.getAttribute("data-measured")).toBe("false");
-      expect(stat.querySelector(".stat-value")?.textContent).toBe("—");
-      // And each one says WHY, because a bare dash is honest but useless.
-      expect(stat.querySelector(".stat-note")?.textContent ?? "").not.toBe("");
+    const cards = document.getElementById("numbers")!.querySelectorAll(".lp-card");
+    expect(cards.length).toBeGreaterThan(0);
+    for (const card of cards) {
+      expect(card.querySelector(".lp-source")?.textContent ?? "").toMatch(/README\.md|docs\/perf/);
     }
   });
 
-  it("shows an honest empty state where the pipeline card goes", async () => {
-    vi.stubGlobal("fetch", stubFetch({}));
-    render(<App />);
-    expect(screen.getByText(/Nothing resolved yet/i)).toBeInTheDocument();
-    expect(screen.getByText(/never with sample data/i)).toBeInTheDocument();
-  });
-
-  it("draws NO hero map when there is no real analysis to draw — and claims nothing hoverable", async () => {
-    // The hero map is a real graph or nothing. With no snapshot and no run there is nothing real
-    // to draw, so there is no canvas, no map label, and no "hover any module" invitation.
+  it("draws NO map when there is no real analysis to draw — and claims nothing hoverable", async () => {
+    // The map is a real graph or nothing. With no snapshot and no run there is nothing real to draw:
+    // no canvas, no provenance label, no "hover a file" invitation.
     vi.stubGlobal("fetch", stubFetch({}));
     render(<App />);
     expect(document.querySelector(".hero-canvas")).toBeNull();
     expect(document.querySelector('[data-hero-graph-label="true"]')).toBeNull();
-    expect(screen.queryByText(/hover any module/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/hover or tap a file to see/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/representative shape/i)).not.toBeInTheDocument();
   });
 
@@ -149,48 +142,33 @@ describe("the marketing site, before any analysis", () => {
     vi.stubGlobal("fetch", stubFetch({}));
     render(<App />);
     expect(screen.queryByText(/mock/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/sample data/i)).toBeInTheDocument(); // only as the promise NOT to use it
+    expect(screen.queryByRole("button", { name: /sample data/i })).not.toBeInTheDocument();
   });
 });
 
-describe("the status pill never claims a connection it does not have", () => {
-  // WHAT THE PILL REPORTS CHANGED, and the tests changed with it rather than being deleted. It used
-  // to read `meta.status` — "did /api/meta return". On a free tier where the backend sleeps, the
-  // honest answer for the first thirty seconds of a visit is neither "connecting" nor "offline" but
-  // "asleep, being woken", and those differ in the one way a visitor cares about: the third is worth
-  // waiting for. The pill now reads the real `GET /health` outcome. Every guarantee the old tests
-  // made is still asserted — here for the reachable states, and in SiteNav.test.tsx for OFFLINE,
-  // which is only reachable through the App after the full 67-second backoff.
+describe("the status dot never claims a connection it does not have", () => {
+  // It reads the real `GET /health` outcome, and says so in words (label and tooltip). OFFLINE is
+  // asserted in SiteNav.test.tsx — through the App it needs the whole cold-start schedule.
 
-  it("reads WARMING, not a frozen spinner, while the wake request is in flight", async () => {
+  it("waking while the wake request is in flight — not green, and it says why", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     render(<App />);
-    const pill = document.querySelector(".pill")!;
-    expect(pill).toHaveTextContent(/WARMING/);
-    expect(pill.getAttribute("data-live")).toBe("false");
-    // It says WHY, so a visitor knows this resolves rather than hangs.
-    expect(pill.getAttribute("title")).toMatch(/sleeps when idle|30-50 seconds/i);
+    const dot = document.querySelector(".lp-status")!;
+    expect(dot.getAttribute("data-wake")).toBe("waking");
+    expect(dot.getAttribute("title")).toMatch(/sleeps when nobody is using it/i);
   });
 
-  it("reads READY with a green dot and the SERVER's version once /health answers", async () => {
+  it("ready, green, once /health answers", async () => {
     vi.stubGlobal("fetch", stubFetch({}));
     render(<App />);
-    await waitFor(() => expect(document.querySelector(".pill")).toHaveTextContent(/READY/));
-    const pill = document.querySelector(".pill")!;
-    expect(pill.getAttribute("data-live")).toBe("true");
-    // The server's analyzer version, not a constant compiled into this bundle.
-    expect(pill).toHaveTextContent("v1.1.0");
+    await waitFor(() => expect(document.querySelector(".lp-status")!.getAttribute("data-wake")).toBe("ready"));
+    expect(document.querySelector(".lp-status")!.getAttribute("aria-label")).toBe("Server ready");
   });
 
-  it("is green on REACHABILITY, and still falls back to an em-dash version when /api/meta fails", async () => {
-    // Two different facts, reported separately. A deployment can answer /health while /api/meta is
-    // failing; the useful fact for a visitor is the first, and inventing a version because the
-    // second failed would be the lie the pill exists to avoid.
+  it("is green on REACHABILITY even when /api/meta fails — two different facts", async () => {
     vi.stubGlobal("fetch", stubFetch({}, { metaFails: true }));
     render(<App />);
-    await waitFor(() => expect(document.querySelector(".pill")).toHaveTextContent(/READY/));
-    expect(document.querySelector(".pill")!.getAttribute("data-live")).toBe("true");
-    expect(document.querySelector(".pill")).toHaveTextContent("—");
+    await waitFor(() => expect(document.querySelector(".lp-status")!.getAttribute("data-wake")).toBe("ready"));
   });
 });
 
@@ -241,8 +219,8 @@ describe("running a real analysis", () => {
     await startAnalysis("acme/repo");
     await waitFor(() => expect(screen.getByRole("tab", { name: /01 SYSTEM/ })).toBeInTheDocument(), { timeout: 4000 });
 
-    expect(screen.getByText(/Structural roles — deterministic pass/i)).toBeInTheDocument();
-    expect(screen.getByText(/available on every run — including one with no provider key/i)).toBeInTheDocument();
+    expect(screen.getByText(/Files by role/i)).toBeInTheDocument();
+    expect(screen.getByText(/the parser's own classification of every file — no model involved, available on every run/i)).toBeInTheDocument();
   });
 
   it("TAB 01 derives the container diagram from the real edge count", async () => {

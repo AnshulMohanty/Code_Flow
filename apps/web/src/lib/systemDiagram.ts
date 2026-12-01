@@ -17,6 +17,11 @@ import type { ClassifiedEdge, ContainerLane, EdgeClass, LaneMap } from "./archit
  * bounded set (each box's strongest outgoing links, violations first) and SAYS so; hovering or
  * focusing a box isolates ALL of that box's links among the shown modules.
  *
+ * EVERY MODULE CAN BE ON THE BOARD (2026-12-02). A lane frame holds a few boxes, but `pinned` (the
+ * selected module and its neighbours) is always placed — in place of the lowest-ranked boxes of its
+ * lane — so selecting any of Kubernetes' 26,727 modules from a lane list puts it on the board with
+ * its links drawn. Lanes are ranked once per analysis (`rankLanes`), not on every selection.
+ *
  * Pure: same analysis, same board.
  */
 
@@ -100,6 +105,42 @@ export interface DiagramInput {
   downstream: (fileId: string) => number;
   /** The import specifier for an edge, when the result recorded one. */
   specifier?: (from: string, to: string) => { specifier?: string; typeOnly?: boolean } | undefined;
+  /** Each lane's members, most depended-on first (`rankLanes`). Computed here when absent. */
+  ranked?: ReadonlyMap<ContainerLane, readonly string[]>;
+  /** Modules that must be on the board: the selection and its neighbours. */
+  pinned?: ReadonlySet<string>;
+}
+
+/** Each lane's members ranked by how much depends on them (ties by path). One sort per lane. */
+export function rankLanes(lanes: LaneMap, downstream: (fileId: string) => number): Map<ContainerLane, string[]> {
+  const out = new Map<ContainerLane, string[]>();
+  for (const [lane, members] of lanes.byLane) {
+    const score = new Map(members.map((id) => [id, downstream(id)]));
+    out.set(lane, [...members].sort((a, b) => score.get(b)! - score.get(a)! || a.localeCompare(b)));
+  }
+  return out;
+}
+
+/** The boxes a frame shows: its top `capacity`, with any pinned members of the lane swapped in. */
+export function shownMembers(ranked: readonly string[], capacity: number, pinned?: ReadonlySet<string>): string[] {
+  const top = ranked.slice(0, capacity);
+  if (!pinned || pinned.size === 0) return top;
+  const topSet = new Set(top);
+  const order = new Map<string, number>();
+  const must: string[] = [];
+  for (const id of pinned) {
+    if (topSet.has(id)) continue;
+    if (order.size === 0) ranked.forEach((member, index) => order.set(member, index));
+    if (order.has(id)) must.push(id);
+  }
+  if (must.length === 0) return top;
+  must.sort((a, b) => order.get(a)! - order.get(b)!);
+  const keepPinned = top.filter((id) => pinned.has(id));
+  const room = Math.max(0, capacity - keepPinned.length - must.length);
+  const others = top.filter((id) => !pinned.has(id)).slice(0, room);
+  return [...keepPinned, ...others, ...must]
+    .slice(0, capacity)
+    .sort((a, b) => order.get(a)! - order.get(b)!);
 }
 
 /** Default drawn links: at most this many per source box, and this many overall. */
@@ -134,12 +175,13 @@ export function buildSystemDiagram(input: DiagramInput): SystemDiagram {
   const groups: DiagramGroup[] = [];
   const boxes: DiagramBox[] = [];
 
+  const rankedLanes = input.ranked ?? rankLanes(input.lanes, input.downstream);
   for (const frame of FRAMES) {
     const members = input.lanes.byLane.get(frame.lane) ?? [];
     if (members.length === 0) continue;
     const capacity = frame.cols * frame.rows;
-    const ranked = [...members].sort((a, b) => input.downstream(b) - input.downstream(a) || a.localeCompare(b));
-    const shown = ranked.slice(0, capacity);
+    const ranked = rankedLanes.get(frame.lane) ?? members;
+    const shown = shownMembers(ranked, capacity, input.pinned);
     groups.push({ lane: frame.lane, x: frame.x, y: frame.y, w: frame.w, h: frame.h, shown: shown.length, total: members.length });
     shown.forEach((id, index) => {
       boxes.push({ id, lane: frame.lane, ...boxRect(frame, index), downstream: input.downstream(id) });

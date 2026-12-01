@@ -101,7 +101,7 @@ export function ModuleList<T extends { id: string }>({
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
-        data-module-search="true"
+        data-list-search="true"
       />
       <p className="vlist-count" aria-live="polite">
         {deferredQuery.trim() ? `${count(shown.length)} of ${count(items.length)}` : `${count(items.length)} modules`}
@@ -121,6 +121,7 @@ export function ModuleList<T extends { id: string }>({
               <button
                 type="button"
                 className="mod-row vlist-row"
+                data-pick-module="true"
                 aria-pressed={item.id === selectedId}
                 onClick={() => onSelect(item.id)}
                 title={item.id}

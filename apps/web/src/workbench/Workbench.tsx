@@ -1,38 +1,43 @@
-import type { AnalysisResult } from "@codeflow/shared-types";
-import { useCallback, useMemo, useState, useTransition } from "react";
+import type { AnalysisResult, PipelineStageId, ProgressEvent } from "@codeflow/shared-types";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { CommandPalette, usePaletteHotkey, type PaletteItem } from "../components/CommandPalette";
 import { copyWithToast } from "../components/Toast";
-import { Hud } from "../components/Hud";
 import { ModeBadge } from "../components/ModeSwitch";
-import { mentionsEnvVar, visitorBanners, type AiAvailability, type AiChoice } from "../lib/aiMode";
+import { isMapOnlyRun, mentionsEnvVar, visitorBanners, type AiAvailability, type AiChoice } from "../lib/aiMode";
 import { buildGraphModel } from "../lib/graphModel";
-import { buildSiteModel, count, formatMs, NOT_MEASURED } from "../lib/siteModel";
+import { buildSiteModel, count } from "../lib/siteModel";
+import { duration } from "./format";
 import { askDisabledReason } from "../lib/askState";
 import { RepoField } from "../site/RepoField";
 import { DemoStrip } from "../site/DemoStrip";
 import type { AnalysisState, AskState } from "../lib/useAnalysis";
 import type { MetaState } from "../lib/useMeta";
 import { analyzeBlockedReason, type WakeState } from "../lib/useWake";
-import { demoCaption, recentRepos, type AnalyzeHandler } from "../lib/runLink";
+import { demoCaption, recentRepos, tabFromHash, writeTabToUrl, type AnalyzeHandler } from "../lib/runLink";
 import { DEMO_REPOS, demoFullName } from "../lib/demoRepos";
 import { hasDomainLanes, TabDomains } from "./TabDomains";
 import { TabExplore } from "./TabExplore";
 import { TabImpact } from "./TabImpact";
 import { TabSystem } from "./TabSystem";
+import "./shell.css";
 
 /**
  * SURFACE B — THE WORKBENCH (dark).
  *
  * Three phases, and they are the run's real phases rather than a wizard:
  *   STEP 01  no analysis — point at a repo, with the deployment's REAL indexed list beside it.
- *   STEP 02  resolving — the six rows filling from live per-stage events (or, while a sleeping
- *            server wakes, what the request is waiting for).
+ *   STEP 02  a run in progress — the stages as they report, the facts each one finds, the elapsed
+ *            time, and a ghost of the map until the real one lands (or, while a sleeping server
+ *            wakes, what the request is waiting for).
  *   TABS     ready — 01 SYSTEM · 02 EXPLORE · 03 IMPACT · 04 DOMAINS.
  *
  * The tabs appear only once there is a result, because a tab that opens onto nothing is worse than a
  * tab that is not there. The MAP PREVIEW counts: it arrives when the deterministic stages finish and
- * the tabs open on it while a strip says which AI parts are still being built. The `p50 · $ · cURL` HUD is present throughout and reports em-dashes until
- * the figures exist.
+ * the tabs open on it while a strip says which AI parts are still being built.
+ *
+ * THE HEADER IS ONLY NAVIGATION (2026-12-02): wordmark, repository, tabs, the mode, "copy link",
+ * ⌘K and the way back. Run details (commit, timings, model, cost) moved to "This run" on TAB 01.
+ * The open tab is kept in the URL (`?tab=`), so a refresh or a shared link lands on it.
  */
 
 export type WorkbenchTab = "system" | "explore" | "impact" | "domains";
@@ -69,6 +74,8 @@ export interface WorkbenchProps {
   onAnalyze: AnalyzeHandler;
   /** Open a CLI result.json in this browser (never uploaded). */
   onOpenFile?(file: File): void;
+  /** Send the last run's request again — offered when a run stalls (analysis.stalled). */
+  onRetry?(): void;
   onAsk(question: string): void;
   onExit(): void;
   /** The Map only / Map + AI switch, or null when the server does not offer modes. */
@@ -78,8 +85,11 @@ export interface WorkbenchProps {
 
 export type WorkbenchMode = { choice: AiChoice; availability: AiAvailability; onChange(choice: AiChoice): void };
 
-export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, onAsk, onExit, mode, modeBadge }: WorkbenchProps) {
-  const [tab, setTabNow] = useState<WorkbenchTab>("system");
+export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, onRetry, onAsk, onExit, mode, modeBadge }: WorkbenchProps) {
+  // The open tab survives a refresh: it is read from, and written to, the hash (`?tab=`).
+  const [tab, setTabNow] = useState<WorkbenchTab>(() =>
+    typeof window === "undefined" ? "system" : (tabFromHash(window.location.hash) ?? "system"),
+  );
   // TAB SWITCHES ARE TRANSITIONS (2026-12-01). On Kubernetes (26,727 modules) at a phone's CPU speed,
   // rendering a tab took ~300 ms inside the click, so the tap felt dead (INP 296 ms, measured). The
   // button now answers at once (`pendingTab`) and the panel renders right after, dimmed meanwhile.
@@ -87,6 +97,7 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
   const [switching, startTabTransition] = useTransition();
   const setTab = useCallback((next: WorkbenchTab) => {
     setPendingTab(next);
+    writeTabToUrl(next);
     startTabTransition(() => {
       setTabNow(next);
       setPendingTab(null);
@@ -137,7 +148,22 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
   const busy = analysis.phase === "starting" || analysis.phase === "running";
   // While the map is a preview, the AI parts are on their way, not missing — no banner may say otherwise.
   const partial = Boolean(analysis.partial && busy);
-  const banners = useMemo(() => (partial ? [] : visitorBanners(result)), [partial, result]);
+  // AI IS AN OPT-IN (2026-12-02): after a map-only run on a server that has AI, offer it as a card
+  // with one button, instead of a banner telling the visitor to go and find a switch.
+  const offerAi = Boolean(
+    result &&
+      !partial &&
+      !analysis.local &&
+      analysis.phase === "ready" &&
+      isMapOnlyRun(result) &&
+      mode?.availability.enabled &&
+      result.repository.provider === "github" &&
+      result.repository.owner,
+  );
+  const banners = useMemo(
+    () => (partial ? [] : visitorBanners(result).filter((banner) => !(offerAi && banner.reason === "map-only"))),
+    [partial, result, offerAi],
+  );
   const askReason = result
     ? analysis.local
       ? "Opened from a file: questions run against an index on the server, and this result never left your browser. To ask about a local repository, use the MCP server (README → Ask)."
@@ -158,6 +184,7 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
                 selectedId={selectedId}
                 onSelect={setSelectedId}
                 onOpenImpact={(fileId) => jump("impact", fileId)}
+                model={model}
               />
             ) : null}
             {activeTab === "explore" ? (
@@ -169,6 +196,7 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
                 ask={ask}
                 onAsk={onAsk}
                 askDisabledReason={askReason}
+                onOpenImpact={(fileId) => jump("impact", fileId)}
               />
             ) : null}
             {activeTab === "impact" ? (
@@ -211,7 +239,6 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
 
         <div className="wb-right">
           <ModeBadge badge={modeBadge ?? null} />
-          {model ? <Hud numbers={model.numbers} jobId={analysis.jobId} /> : null}
           {result && analysis.phase === "ready" && !analysis.local ? (
             <button
               type="button"
@@ -222,8 +249,17 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
               copy link
             </button>
           ) : null}
-          <button type="button" className="kbd" onClick={() => setPaletteOpen(true)} aria-label="Open command palette">
-            ⌘K
+          <button
+            type="button"
+            className="wb-icon-btn"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Search modules and views (⌘K)"
+            title="Search modules and views — ⌘K"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M10.4 10.4 14 14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
           </button>
           <button type="button" className="btn btn-ghost" onClick={onExit}>
             <span aria-hidden="true">←</span> site
@@ -248,6 +284,14 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
 
         {partial ? <AiProgressStrip analysis={analysis} /> : null}
 
+        {offerAi && result ? (
+          <AiOffer
+            dailyCap={mode?.availability.dailyAiAnalyses ?? null}
+            model={mode?.availability.chatModel ?? null}
+            onAdd={() => onAnalyze({ owner: result.repository.owner!, repo: result.repository.name }, { withAi: true })}
+          />
+        ) : null}
+
         {/* Honest degradation, carried from the run itself and shown before anything else — in this
             app's own words, one line per reason. The worker's `detail` strings are operator text
             (they can name environment variables) and are never rendered to a visitor. */}
@@ -263,7 +307,7 @@ export function Workbench({ meta, wake, analysis, ask, onAnalyze, onOpenFile, on
         {!result && !busy ? (
           <EntryStep meta={meta} wake={wake} onAnalyze={onAnalyze} onOpenFile={onOpenFile} error={analysis.error} mode={mode ?? null} />
         ) : !result ? (
-          <ResolvingStep analysis={analysis} meta={meta} />
+          <ResolvingStep analysis={analysis} onRetry={onRetry} />
         ) : graph && model ? (
           <div className="wb-panel" data-switching={pendingTab !== null || switching}>
             {panel}
@@ -364,55 +408,146 @@ export function EntryStep({
 }
 
 /**
- * STEP 02 — RESOLVING. The six rows, filling from live per-stage events.
+ * STEP 02 — A RUN IN PROGRESS (redesigned 2026-12-02).
  *
- * The `ground` row shows an em-dash until the citation index is actually sealed, and it keeps showing
- * one on a run with no chat provider — because that is not "still working", it is "never going to
- * run". A spinner there would be the UI waiting for something that is not coming.
+ * The old screen was six terse rows and a status line ("QUEUED · — · ANALYZER V1.4.0"), and a
+ * minute of it felt like nothing happening. It now shows the work: each stage in plain words with
+ * its honest status and time, a running clock, the facts each stage reports the moment it finishes
+ * (files, languages, functions, imports, routes, cycles — read from the stage events, never
+ * guessed), and a ghost of the map that the real one replaces when the preview or result lands.
+ *
+ * A stage that is never going to run (AI on a map-only run, or not configured) says so instead of
+ * spinning. A cached answer usually lands within a few hundred milliseconds, so the screen waits
+ * that long before drawing itself rather than flashing. A run with no progress for a while says so
+ * calmly and offers to send it again (`analysis.stalled`, `onRetry`).
  */
-export function ResolvingStep({ analysis, meta }: { analysis: AnalysisState; meta: MetaState }) {
-  // The rows are built from the LIVE event stream, using the same row→stage mapping the finished
-  // view uses — so a stage's number does not move when the run completes.
-  const rows = useMemo(() => liveRows(analysis), [analysis]);
-  const total = rows.reduce((sum, row) => sum + (row.durationMs ?? 0), 0);
+export function ResolvingStep({ analysis, onRetry }: { analysis: AnalysisState; onRetry?: () => void }) {
+  const immediate = Boolean(analysis.waitingForServer || analysis.readingFile);
+  const [visible, setVisible] = useState(immediate);
+  useEffect(() => {
+    if (visible) return;
+    const timer = window.setTimeout(() => setVisible(true), HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [visible]);
+  const elapsed = useElapsedSeconds();
+  const stages = useMemo(() => stageView(analysis), [analysis]);
+  const facts = useMemo(() => liveFacts(analysis.events), [analysis.events]);
+
+  if (!visible) return <div className="run-hold" aria-busy="true" />;
+
+  const queued = !analysis.waitingForServer && !analysis.readingFile && analysis.events.size === 0;
+  const current = stages.find((stage) => stage.status === "running") ?? stages.find((stage) => stage.status === "next");
+  const headline = analysis.waitingForServer
+    ? "Waking the server"
+    : analysis.readingFile
+      ? `Reading ${analysis.target ?? "the file"}`
+      : `Mapping ${analysis.target ?? "the repository"}`;
+  const sub = analysis.waitingForServer
+    ? "It sleeps when nobody is using it. Your request starts by itself the moment it answers."
+    : analysis.readingFile
+      ? "In this browser — nothing is uploaded."
+      : queued
+        ? "Waiting for the worker to pick it up — runs go one at a time on this server."
+        : current
+          ? `${current.label}…`
+          : "Finishing up…";
 
   return (
-    <>
-      <p className="wb-step">Step 02 — resolving</p>
-      <div className="wb-head">
-        <h1 className="display display-m">{analysis.target ?? "resolving"}</h1>
-        <p className="wb-head-note">
-          {analysis.readingFile
-            ? "reading the file in this browser — nothing is uploaded"
-            : analysis.waitingForServer
-            ? "waiting for the server to wake — it sleeps when idle, and this starts by itself the moment it answers"
-            : `${analysis.progress?.currentStep ?? "queued"} · ${total > 0 ? formatMs(total) : NOT_MEASURED}${
-                meta.facts ? ` · analyzer v${meta.facts.analyzerVersion}` : ""
-              }`}
+    <div className="run" aria-live="polite">
+      <header className="run-head">
+        <div className="run-title">
+          <span className="run-pulse" aria-hidden="true" />
+          <div>
+            <h1 className="display run-headline">{headline}</h1>
+            <p className="run-sub">{sub}</p>
+          </div>
+        </div>
+        <p className="run-clock" aria-label={`${elapsed} seconds elapsed`}>
+          {formatClock(elapsed)}
         </p>
-      </div>
+      </header>
 
-      <ol className="rows" aria-label="Pipeline stages" style={{ maxWidth: 820 }}>
-        {rows.map((row, index) => (
-          <li className="row" key={row.id} data-status={row.status}>
-            <span className="row-num">{String(index + 1).padStart(2, "0")}</span>
-            <span className="row-name">{row.label}</span>
-            <span className="row-detail" title={row.detail ?? undefined}>
-              {row.detail ?? ""}
-            </span>
-            <span className="row-ms">
-              {row.status === "failed"
-                ? "failed"
-                : row.status === "running"
-                  ? "…"
-                  : row.durationMs === null
-                    ? NOT_MEASURED
-                    : `${row.durationMs}ms`}
-            </span>
-          </li>
-        ))}
-      </ol>
-    </>
+      {analysis.stalled ? (
+        <div className="run-stalled" role="status">
+          <p>
+            <strong>No progress for a while.</strong> The server may have restarted after an update — on the free plan
+            that takes a few minutes. Sending the request again is safe; a finished map is never redone.
+          </p>
+          {onRetry ? (
+            <button type="button" className="btn btn-primary" onClick={onRetry}>
+              Try again
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {immediate ? null : (
+        <div className="run-body">
+          <ol className="run-stages" aria-label="What is happening">
+            {stages.map((stage) => (
+              <li key={stage.stage} className="run-stage" data-status={stage.status}>
+                <span className="run-stage-mark" aria-hidden="true" />
+                <span className="run-stage-label">{stage.label}</span>
+                <span className="run-stage-note">{stage.note}</span>
+                <span className="run-stage-time">{stage.time}</span>
+              </li>
+            ))}
+          </ol>
+
+          <div className="run-side">
+            <p className="run-side-title">Found so far</p>
+            <div className="run-facts">
+              {facts.map((fact) => (
+                <div className="run-fact" key={fact.label}>
+                  <span className="run-fact-value">{fact.value}</span>
+                  <span className="run-fact-label">{fact.label}</span>
+                </div>
+              ))}
+              {Array.from({ length: Math.max(0, 6 - facts.length) }, (_, index) => (
+                <div className="run-fact run-fact-ghost" key={`ghost-${index}`} aria-hidden="true">
+                  <span className="run-fact-value">&nbsp;</span>
+                  <span className="run-fact-label">&nbsp;</span>
+                </div>
+              ))}
+            </div>
+            <GhostMap />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** How long a run must last before its progress screen draws (a cached answer lands sooner). */
+const HOLD_MS = 350;
+
+function useElapsedSeconds(): number {
+  const [started] = useState(() => Date.now());
+  const [now, setNow] = useState(started);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return Math.max(0, Math.floor((now - started) / 1000));
+}
+
+function formatClock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** The map's silhouette while it is being built: lane frames with placeholder modules. */
+function GhostMap() {
+  return (
+    <div className="run-ghost" aria-hidden="true">
+      {[3, 3, 3, 6, 5, 3].map((boxes, lane) => (
+        <div className="run-ghost-lane" key={lane}>
+          {Array.from({ length: boxes }, (_, index) => (
+            <span className="run-ghost-box" key={index} style={{ animationDelay: `${(lane * 3 + index) * 90}ms` }} />
+          ))}
+        </div>
+      ))}
+      <p className="run-ghost-note">the map appears here as soon as the imports are resolved</p>
+    </div>
   );
 }
 
@@ -444,60 +579,136 @@ export function AiProgressStrip({ analysis }: { analysis: AnalysisState }) {
   );
 }
 
-interface LiveRow {
-  id: string;
-  label: string;
-  detail: string | null;
-  durationMs: number | null;
-  status: "pending" | "running" | "done" | "skipped" | "failed";
+/**
+ * "ADD AI TO THIS MAP" — the opt-in, offered after a map-only run on a server that has AI. One click
+ * runs the same repository again with the guide and the Q&A index (the map itself is reused).
+ */
+function AiOffer({ dailyCap, model, onAdd }: { dailyCap: number | null; model: string | null; onAdd(): void }) {
+  return (
+    <section className="ai-offer" aria-label="Add AI to this map">
+      <div className="ai-offer-text">
+        <p className="ai-offer-title">This is the map only — no AI was used.</p>
+        <p className="ai-offer-body">
+          Add a plain-English guide to this repository and answers to your questions, each citing the file and line it
+          read.
+          <span className="ai-offer-fine">
+            {" "}
+            Runs this repository again with AI{model ? ` (${model})` : ""} · uses credits
+            {dailyCap !== null ? ` · ${dailyCap} AI runs a day per visitor` : ""}.
+          </span>
+        </p>
+      </div>
+      <button type="button" className="btn btn-primary ai-offer-btn" onClick={onAdd}>
+        Add AI guide + Q&amp;A
+      </button>
+    </section>
+  );
 }
 
+// ── The run in progress: stages and facts, from the live stage events ────────────────────────
+
+type StageStatus = "done" | "running" | "next" | "waiting" | "skipped" | "failed";
+
+export interface StageView {
+  stage: PipelineStageId;
+  label: string;
+  status: StageStatus;
+  note: string;
+  time: string;
+}
+
+const STAGE_PLAN: Array<{ stage: PipelineStageId; label: string; ai?: boolean }> = [
+  { stage: "ingest", label: "Download the code" },
+  { stage: "orient", label: "Identify the project" },
+  { stage: "map-structure", label: "Map the file tree" },
+  { stage: "inventory", label: "Find functions and classes" },
+  { stage: "connect", label: "Resolve every import" },
+  { stage: "analyze", label: "Measure what depends on what" },
+  { stage: "synthesize", label: "Write the AI guide", ai: true },
+  { stage: "rag", label: "Build the Q&A index", ai: true },
+];
+
 /**
- * The six rows, from the live event map.
- *
- * Uses the SAME row→stage grouping as the finished view (`PIPELINE_ROWS`), so a duration a user watched
- * arrive does not change when the run settles. A stage the job reported as SKIPPED renders skipped,
- * not pending — the distinction the `skippedStages` field exists to carry.
+ * Each stage's honest state. A stage the job reported SKIPPED (or an AI stage on a map-only run)
+ * says why instead of waiting; the first stage not yet reached is marked "next" only while nothing
+ * is running, so the list never claims two things are in progress that are not.
  */
-export function liveRows(analysis: AnalysisState): LiveRow[] {
-  const ROWS: Array<{ id: string; label: string; stages: string[] }> = [
-    { id: "clone", label: "clone", stages: ["ingest"] },
-    { id: "parse", label: "parse", stages: ["map-structure", "inventory"] },
-    { id: "resolve", label: "resolve", stages: ["connect"] },
-    { id: "index", label: "index", stages: ["analyze"] },
-    { id: "embed", label: "embed", stages: ["rag"] },
-    { id: "ground", label: "ground", stages: ["synthesize"] },
-  ];
-  const skipped = new Set(analysis.progress?.skippedStages ?? []);
-
-  return ROWS.map((row) => {
-    const events = row.stages.map((stage) => analysis.events.get(stage)).filter((event) => event !== undefined);
-    const allSkipped = row.stages.every((stage) => skipped.has(stage as never));
-
-    let status: LiveRow["status"] = "pending";
-    if (allSkipped) status = "skipped";
-    else if (events.some((event) => event!.status === "failed")) status = "failed";
-    else if (events.length === row.stages.length && events.every((event) => event!.status === "completed")) status = "done";
-    else if (events.length > 0) status = "running";
-
-    const durations = events.map((event) => event!.durationMs).filter((ms): ms is number => ms !== undefined);
-    // Stage details are written by the worker; one that names an environment variable is operator
-    // advice and is dropped here rather than shown to a visitor.
-    const detail = events
-      .map((event) => event!.detail)
-      .filter((text): text is string => Boolean(text) && !mentionsEnvVar(text!))
-      .join(" · ");
-
-    return {
-      id: row.id,
-      label: row.label,
-      detail: allSkipped
-        ? analysis.requestedWithAi === false
-          ? "map only — AI not requested"
-          : "not configured for this run"
-        : detail || null,
-      durationMs: durations.length > 0 ? durations.reduce((sum, ms) => sum + ms, 0) : null,
-      status,
-    };
+export function stageView(analysis: AnalysisState): StageView[] {
+  const skipped = new Set<string>(analysis.progress?.skippedStages ?? []);
+  const views: StageView[] = STAGE_PLAN.map(({ stage, label, ai }) => {
+    const event = analysis.events.get(stage);
+    const notRequested = ai && analysis.requestedWithAi === false;
+    if (event?.status === "completed") {
+      return { stage, label, status: "done", note: stageNote(stage, event), time: event.durationMs !== undefined ? duration(event.durationMs) : "" };
+    }
+    if (event?.status === "failed") return { stage, label, status: "failed", note: "did not finish", time: "" };
+    if (event?.status === "skipped" || skipped.has(stage) || notRequested) {
+      return { stage, label, status: "skipped", note: notRequested ? "not requested — map only" : "not set up on this server", time: "" };
+    }
+    if (event?.status === "running") return { stage, label, status: "running", note: "", time: "…" };
+    return { stage, label, status: "waiting", note: "", time: "" };
   });
+  const active = analysis.events.size > 0 && !views.some((view) => view.status === "running");
+  if (active) {
+    const next = views.find((view) => view.status === "waiting");
+    if (next) next.status = "next";
+  }
+  return views;
+}
+
+/** One short fact from a finished stage — its own preview numbers, never a guess. */
+function stageNote(stage: PipelineStageId, event: ProgressEvent): string {
+  const p = event.preview ?? {};
+  const n = (key: string) => (typeof p[key] === "number" ? count(p[key] as number) : null);
+  switch (stage) {
+    case "ingest":
+      return typeof p.commitSha === "string" && p.commitSha ? `commit ${p.commitSha.slice(0, 7)}` : "";
+    case "orient":
+      return typeof p.languages === "string" && p.languages ? p.languages : "";
+    case "map-structure":
+      return n("fileCount") ? `${n("fileCount")} files` : "";
+    case "inventory":
+      return n("symbolCount") ? `${n("symbolCount")} functions and classes` : "";
+    case "connect":
+      return n("edges") !== null ? `${n("edges")} imports between files` : "";
+    case "analyze":
+      return n("cycles") !== null ? `${n("cycles")} circular import${p.cycles === 1 ? "" : "s"}` : "";
+    case "synthesize":
+      return n("readingSteps") ? `${n("readingSteps")}-step reading order` : "";
+    case "rag":
+      return n("chunkCount") ? `${n("chunkCount")} passages indexed` : "";
+    default:
+      return event.detail && !mentionsEnvVar(event.detail) ? event.detail : "";
+  }
+}
+
+/** The facts tiles: each appears the moment the stage that measures it reports. */
+export function liveFacts(events: ReadonlyMap<string, ProgressEvent>): Array<{ label: string; value: string }> {
+  const out: Array<{ label: string; value: string }> = [];
+  const done = (stage: string) => {
+    const event = events.get(stage);
+    return event?.status === "completed" ? (event.preview ?? {}) : null;
+  };
+  const num = (value: unknown) => (typeof value === "number" ? count(value) : null);
+  const push = (label: string, value: string | null) => {
+    if (value !== null && value !== "") out.push({ label, value });
+  };
+  const orient = done("orient");
+  if (orient) {
+    const languages = typeof orient.languages === "string" ? orient.languages.split(",").map((part) => part.trim()).filter(Boolean) : [];
+    push(languages.length === 1 ? "language" : "languages", languages.length ? languages.slice(0, 3).join(" · ") : null);
+  }
+  push("files", num(done("map-structure")?.fileCount));
+  const inventory = done("inventory");
+  push("functions & classes", num(inventory?.symbolCount));
+  push("entry points", num(inventory?.entryPoints));
+  const connect = done("connect");
+  push("imports between files", num(connect?.edges));
+  push("outside imports", num(connect?.external));
+  // The stage's own count, tests included — so "found", not "endpoints".
+  if (connect && typeof connect.routes === "number" && connect.routes > 0) push("HTTP routes found", num(connect.routes));
+  const analyze = done("analyze");
+  push("circular imports", num(analyze?.cycles));
+  push("most files one change reaches", num(analyze?.maxBlastRadius));
+  return out;
 }

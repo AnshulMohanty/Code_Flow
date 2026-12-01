@@ -128,8 +128,15 @@ describe("availability and the request", () => {
   it("meta not answered yet ⇒ the switch is offered and the server decides", () => {
     const availability = aiAvailability(meta(null, "loading"));
     expect(availability.offerSwitch).toBe(true);
-    expect(effectiveChoice(null, availability)).toBe("map-ai");
+    expect(effectiveChoice(null, availability)).toBe("map-only");
     expect(modeBadge("map-ai", availability)?.label).toBe("Map + AI");
+  });
+
+  it("starts on Map only even when the server has AI — AI is opted into, not spent by default", () => {
+    const availability = aiAvailability(meta({ ai: { enabled: true, provider: "openai", chatModel: "gpt-4.1-mini", embeddingModel: "text-embedding-3-small" } }));
+    expect(availability.enabled).toBe(true);
+    expect(effectiveChoice(null, availability)).toBe("map-only");
+    expect(effectiveChoice("map-ai", availability)).toBe("map-ai");
   });
 });
 
